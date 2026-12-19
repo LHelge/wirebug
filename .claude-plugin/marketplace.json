@@ -1,0 +1,17 @@
+{
+  "name": "wirebug",
+  "owner": {
+    "name": "LHelge",
+    "url": "https://github.com/LHelge"
+  },
+  "description": "Claude Code plugins for wirebug, text-defined electrical schematics and wiring harnesses",
+  "plugins": [
+    {
+      "name": "wirebug",
+      "source": "./plugin",
+      "description": "Write and review wirebug .wb projects: the wirebug-dsl language skill and the wirebug language server",
+      "category": "development",
+      "tags": ["wirebug", "schematic", "wiring", "harness", "dsl", "lsp"]
+    }
+  ]
+}

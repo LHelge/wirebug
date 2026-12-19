@@ -65,7 +65,18 @@ wirebug render                # writes out/overview.svg and out/index.html
 
 ## Using wirebug with a coding agent
 
-The binary carries an agent skill: a compact, self-contained reference to the `.wb` language that matches its own version. Install it into the repository that holds your project, from the directory the agent runs in:
+For Claude Code, install the wirebug plugin from this repository's marketplace:
+
+```text
+/plugin install wirebug --marketplace LHelge/wirebug
+# or, on an older Claude Code:
+/plugin marketplace add LHelge/wirebug
+/plugin install wirebug@wirebug
+```
+
+It brings the `wirebug-dsl` skill and runs `wirebug lsp` for `.wb` files, so Claude sees the same diagnostics as your editor while it works. It needs the `wirebug` binary on your `PATH`. The plugin's skill matches the latest release; if you run an older or newer wirebug, the skill installed with `--install` below matches your binary instead.
+
+The binary also carries an agent skill: a compact, self-contained reference to the `.wb` language that matches its own version. Install it into the repository that holds your project, from the directory the agent runs in:
 
 ```sh
 wirebug skill --install claude    # writes .claude/skills/wirebug-dsl/SKILL.md
