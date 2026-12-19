@@ -7,6 +7,11 @@ specified in `docs/`, and summed up for agents in the `wirebug-dsl` skill,
 whose source is `skill/SKILL.md`. `.claude/skills/wirebug-dsl/SKILL.md` is
 only its install output: edit the source, then run
 `cargo run -- skill --install claude` (a test fails while the two differ).
+The Claude Code plugin in `plugin/` (offered by the marketplace in
+`.claude-plugin/marketplace.json`) ships the skill too, as
+`plugin/skills/wirebug-dsl/SKILL.md`: regenerate it with
+`cargo run -- skill > plugin/skills/wirebug-dsl/SKILL.md` (`tests/plugin.rs`
+fails while it differs from what the build emits, version stamp included).
 
 This file holds the rules for working on the codebase. **How the application
 works lives in `ARCHITECTURE.md`** — read the section for the area you are
@@ -35,7 +40,10 @@ One pipeline, shared by every command (`check`, `render`, `export`, `serve`, `ls
 - `src/render/` — consumes `ir::Design` only; one renderer per view kind
   (`schematic/`, `harness/`, `pinout/`) plus `png.rs`, `pdf.rs`, embed output.
 - `src/serve/` — live-reloading dev server (the only async code).
-- `src/lsp/` — language server over stdio; `editors/vscode/` is its client.
+- `src/lsp/` — language server over stdio; `editors/vscode/` is its client,
+  and so is the Claude Code plugin (`plugin/.lsp.json`).
+- `plugin/` — the Claude Code plugin for wirebug users: the skill and the
+  language server; `.claude-plugin/marketplace.json` lists it.
 - `tests/` — integration tests against the projects in `tests/fixtures/`.
 - `examples/` — the generic example project; CI keeps it passing
   `check --strict` and rendering, but no cargo test reads it.
@@ -240,13 +248,18 @@ into the binary), then, in order:
 - **publish** — `cargo publish` to crates.io (needs `CARGO_REGISTRY_TOKEN`).
   This is **irreversible**: a version can only be yanked, never replaced.
 
-**Before tagging, bump the version in two places by hand to match the tag**
+**Before tagging, bump the version in three places by hand to match the tag**
 (the `vX.Y.Z` tag → `X.Y.Z`, no `v`):
 
 1. `Cargo.toml` `[package] version` — this is what `cargo publish` uploads,
    so a mismatch means the crate version differs from the tag. Verify with
    `wirebug manifest version` (prints `vX.Y.Z`).
 2. `editors/vscode/package.json` `version`.
+3. `plugin/.claude-plugin/plugin.json` `version`, then regenerate the
+   plugin's skill (`cargo run -- skill > plugin/skills/wirebug-dsl/SKILL.md`)
+   so its stamp names the new version. `tests/plugin.rs` fails until both
+   match `Cargo.toml`. Users get the new plugin from the default branch
+   (`/plugin marketplace update wirebug`), not from the release.
 
 There is **no automatic sync** between these and the tag. CI does re-stamp
 the `.vsix` from the tag (`vsce package "$VERSION"`), so the *released*

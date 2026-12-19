@@ -1804,6 +1804,16 @@ language config (declarative highlighting, no server needed) and a thin
 (`wirebug.server.path` setting → newest repo `target/` build → PATH).
 `npm run package` builds the installable `.vsix`; see its README.
 
+The Claude Code plugin lives at `plugin/`, listed by the repository's
+marketplace, `.claude-plugin/marketplace.json` (marketplace `wirebug`,
+plugin `wirebug`, source `./plugin`). It holds no code: `.claude-plugin/plugin.json`
+(the version, kept equal to the crate's), `skills/wirebug-dsl/SKILL.md`
+(exactly what `wirebug skill` emits, stamp included) and `.lsp.json`,
+which runs `wirebug lsp` from the PATH for `.wb` files, so the agent gets
+the server's diagnostics as it edits. The plugin installs no binary.
+`tests/plugin.rs` holds the skill, the version and the server command to
+the build.
+
 `docs/` is the language reference for a human reader: `README.md` (the
 index and a table of every statement), `syntax.md`, `projects.md`,
 `components.md`, `connectors.md`, `wires-and-cables.md` and `views.md`.

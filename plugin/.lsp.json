@@ -1,0 +1,9 @@
+{
+  "wirebug": {
+    "command": "wirebug",
+    "args": ["lsp"],
+    "extensionToLanguage": {
+      ".wb": "wirebug"
+    }
+  }
+}
