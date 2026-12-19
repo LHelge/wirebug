@@ -22,7 +22,7 @@ brew install lhelge/tap/wirebug
 
 ### Prebuilt binary
 
-Download the latest release binary for your platform (Linux x86_64, macOS x86_64/arm64):
+Download the latest release binary for your platform (Linux x86_64/arm64, macOS arm64):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/LHelge/wirebug/main/install.sh | sh

@@ -19,8 +19,8 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: x86_64-apple-darwin
+          - os: ubuntu-26.04-arm
+            target: aarch64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
 
@@ -95,7 +95,7 @@ jobs:
       - name: Rename artifacts
         run: |
           mv artifacts/wirebug-x86_64-unknown-linux-gnu/wirebug artifacts/wirebug-linux-x86_64
-          mv artifacts/wirebug-x86_64-apple-darwin/wirebug artifacts/wirebug-macos-x86_64
+          mv artifacts/wirebug-aarch64-unknown-linux-gnu/wirebug artifacts/wirebug-linux-aarch64
           mv artifacts/wirebug-aarch64-apple-darwin/wirebug artifacts/wirebug-macos-aarch64
 
       - name: Install git-cliff
@@ -111,7 +111,7 @@ jobs:
         with:
           files: |
             artifacts/wirebug-linux-x86_64
-            artifacts/wirebug-macos-x86_64
+            artifacts/wirebug-linux-aarch64
             artifacts/wirebug-macos-aarch64
             artifacts/wirebug-vsix/*.vsix
           body_path: RELEASE_NOTES.md
@@ -129,12 +129,12 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir dl && cd dl
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            -p 'wirebug-macos-aarch64' -p 'wirebug-macos-x86_64' -p 'wirebug-linux-x86_64'
+            -p 'wirebug-macos-aarch64' -p 'wirebug-linux-x86_64' -p 'wirebug-linux-aarch64'
           {
             echo "VERSION=$VERSION"
             echo "SHA_MAC_ARM=$(sha256sum wirebug-macos-aarch64 | cut -d' ' -f1)"
-            echo "SHA_MAC_X86=$(sha256sum wirebug-macos-x86_64 | cut -d' ' -f1)"
             echo "SHA_LINUX_X86=$(sha256sum wirebug-linux-x86_64 | cut -d' ' -f1)"
+            echo "SHA_LINUX_ARM=$(sha256sum wirebug-linux-aarch64 | cut -d' ' -f1)"
           } >> "$GITHUB_ENV"
 
       - name: Checkout tap
@@ -160,16 +160,16 @@ jobs:
                 url "${BASE}/wirebug-macos-aarch64"
                 sha256 "${SHA_MAC_ARM}"
               end
-              on_intel do
-                url "${BASE}/wirebug-macos-x86_64"
-                sha256 "${SHA_MAC_X86}"
-              end
             end
 
             on_linux do
               on_intel do
                 url "${BASE}/wirebug-linux-x86_64"
                 sha256 "${SHA_LINUX_X86}"
+              end
+              on_arm do
+                url "${BASE}/wirebug-linux-aarch64"
+                sha256 "${SHA_LINUX_ARM}"
               end
             end
 

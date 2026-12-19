@@ -31,9 +31,9 @@ main() {
             ;;
     esac
 
-    # Only macOS ships an arm64 binary; Linux is x86_64-only for now.
-    if [ "$platform" = "linux" ] && [ "$arch" != "x86_64" ]; then
-        echo "No prebuilt Linux binary for ${arch}."
+    # Releases ship Linux x86_64 and aarch64, and macOS aarch64 only.
+    if [ "$platform" = "macos" ] && [ "$arch" != "aarch64" ]; then
+        echo "No prebuilt macOS binary for ${arch}."
         echo "Falling back to: cargo install --locked wirebug"
         cargo install --locked wirebug
         return
