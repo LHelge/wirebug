@@ -1966,7 +1966,10 @@ Runtime:
   Vera / Arev licence and a README naming the release and checksums;
   shipped in the crate through `Cargo.toml`'s `include`). Loaded through
   the `fontdb` that resvg's and svg2pdf's `usvg` share; should their
-  `fontdb` versions part, the shared database stops compiling.
+  `fontdb` versions part, the shared database stops compiling. So
+  `resvg` is held at the release whose `fontdb` matches svg2pdf's
+  (0.47 with svg2pdf 0.13; resvg 0.51 moved to fontdb 0.24 and a
+  resolver API), and bumps with svg2pdf.
 - [`serde_json`] — serialises the `--embed` `manifest.json` sidecar and
   the exported tables' JSON.
 - [`csv`] — RFC 4180 writing of the exported tables (`export/records/`):
