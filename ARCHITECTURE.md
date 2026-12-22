@@ -691,6 +691,13 @@ clearance, so the stub's tip sits on the keepout's edge as on any other
 side. A rail joining north ports so runs above the titles, not through
 them.
 
+The row keeps every *other* wire off a title. The first run of a north
+port's own wire still crosses the text where the port stands under it, and
+that is decided, not overlooked: the port is held to the box's edge and its
+wire to the port's line, so no route avoids it. Only moving the title or
+the port would, and titles off centre or ports spread round them would cost
+every box its regular shape for the few that have a port there.
+
 A north-side neighbour therefore needs the row's height more room than
 one on any other side (`include_too_close`), and the way over a box is
 that much longer than the way under it.
