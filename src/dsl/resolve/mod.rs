@@ -124,6 +124,10 @@ pub struct DefInfo<'a> {
     /// Splices, sharing the own ports' namespace: a bare endpoint names
     /// one or the other. The first of a repeated name is kept.
     pub splices: IndexMap<SpliceName, &'a ast::Splice>,
+    /// Where each connector designator, inline or typed, is first used.
+    pub connector_names: IndexMap<ConnectorName, Span>,
+    /// Where each cable designator is first used.
+    pub cable_names: IndexMap<CableName, Span>,
     pub nested: Vec<DefId>,
 }
 
@@ -146,6 +150,40 @@ pub struct Resolved<'a> {
 }
 
 impl<'a> DefInfo<'a> {
+    /// The names this definition's body declares that no other fragment of
+    /// its component may declare again, each at its first declaration: a
+    /// repeat within the body is reported as it is registered. Splices are
+    /// not among them; they also clash across the kinds
+    /// ([`Resolver::check_splice_names`]).
+    fn declared_names(&self) -> impl Iterator<Item = (DeclaredName, &str, Span)> {
+        let instances = self
+            .instances
+            .iter()
+            .map(|(name, facts)| (DeclaredName::Instance, name.as_str(), facts.ast.name.span));
+        // Inlines share the instances' namespace.
+        let inlines = self
+            .inlines
+            .iter()
+            .map(|(name, facts)| (DeclaredName::Instance, name.as_str(), facts.ast.name.span));
+        let ports = self
+            .ports
+            .iter()
+            .map(|(name, facts)| (DeclaredName::Port, name.as_str(), facts.span));
+        let connectors = self
+            .connector_names
+            .iter()
+            .map(|(name, &span)| (DeclaredName::Connector, name.as_str(), span));
+        let cables = self
+            .cable_names
+            .iter()
+            .map(|(name, &span)| (DeclaredName::Cable, name.as_str(), span));
+        instances
+            .chain(inlines)
+            .chain(ports)
+            .chain(connectors)
+            .chain(cables)
+    }
+
     /// The first cable of this definition's body named `name`.
     fn cable(&self, name: &CableName) -> Option<&'a ast::Cable> {
         self.ast.members.iter().find_map(|member| match member {
@@ -305,6 +343,20 @@ impl Resolver<'_> {
                 first_elsewhere,
             },
             DeclaredName::Port => Problem::DuplicatePort {
+                name,
+                src,
+                at,
+                first,
+                first_elsewhere,
+            },
+            DeclaredName::Connector => Problem::DuplicateConnectorName {
+                name,
+                src,
+                at,
+                first,
+                first_elsewhere,
+            },
+            DeclaredName::Cable => Problem::DuplicateCableName {
                 name,
                 src,
                 at,

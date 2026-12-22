@@ -68,7 +68,7 @@ wirebug::duplicate_port
  5 |     port gnd "GND again";
    :          ^|^
    :           `-- redeclared here
- 6 | }
+ 6 | 
    `----
   help: port names must be unique across a component, including across connectors
 
@@ -81,4 +81,46 @@ Advice:
     :               `-- first declared here
  14 | 
     `----
-4 error(s), 0 warning(s)
+wirebug::duplicate_connector_name
+
+  x duplicate connector designator `j1`
+   ,-[tests/fixtures/duplicate_names_project/loom.wb:7:15]
+ 6 | 
+ 7 |     connector j1 "A second j1" {
+   :               ^|
+   :                `-- reused here
+ 8 |         port ret "RET" pin 1;
+   `----
+  help: connector designators must be unique within a component
+
+Advice: 
+  > connector designator `j1` first used here
+    ,-[tests/fixtures/duplicate_names_project/main.wb:17:15]
+ 16 | 
+ 17 |     connector j1: Plug {
+    :               ^|
+    :                `-- first used here
+ 18 |         port feed "FEED" pin 1;
+    `----
+wirebug::duplicate_cable_name
+
+  x duplicate cable designator `w1`
+    ,-[tests/fixtures/duplicate_names_project/loom.wb:11:11]
+ 10 | 
+ 11 |     cable w1 "Horn return" {
+    :           ^|
+    :            `-- reused here
+ 12 |         wire black 1 [ret, gnd];
+    `----
+  help: cable designators must be unique within a component
+
+Advice: 
+  > cable designator `w1` first used here
+    ,-[tests/fixtures/duplicate_names_project/main.wb:21:11]
+ 20 | 
+ 21 |     cable w1 "Horn feed" {
+    :           ^|
+    :            `-- first used here
+ 22 |         wire red 1 [feed, horn.pwr];
+    `----
+6 error(s), 0 warning(s)

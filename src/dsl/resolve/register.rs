@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 
 use crate::dsl::ast::{self, Member};
 use crate::dsl::diagnostics::{DeclaredName, Problem};
-use crate::dsl::ir::{ConnectorName, InstanceName, Pin, PortName, SpliceName};
+use crate::dsl::ir::{CableName, ConnectorName, InstanceName, Pin, PortName, SpliceName};
 use crate::dsl::span::{FileId, Span};
 
 use super::{
@@ -46,6 +46,8 @@ impl<'a> Resolver<'a> {
             instances: IndexMap::new(),
             inlines: IndexMap::new(),
             splices: IndexMap::new(),
+            connector_names: IndexMap::new(),
+            cable_names: IndexMap::new(),
             nested: Vec::new(),
         });
 
@@ -56,23 +58,21 @@ impl<'a> Resolver<'a> {
         let mut splices: IndexMap<SpliceName, &'a ast::Splice> = IndexMap::new();
         let mut nested = Vec::new();
         let mut connector_index = 0;
-        let mut connector_names: HashMap<&str, Span> = HashMap::new();
-        let mut cable_names: HashMap<&str, Span> = HashMap::new();
+        let mut connector_names: IndexMap<ConnectorName, Span> = IndexMap::new();
+        let mut cable_names: IndexMap<CableName, Span> = IndexMap::new();
 
         for member in &def.members {
             match member {
                 Member::Port(port) => self.add_port(&mut ports, port, None),
                 Member::Connector(conn) => {
                     let name = conn.name.node.as_str();
-                    if let Some(&first) = connector_names.get(name) {
-                        self.problems.push(Problem::DuplicateConnectorName {
-                            name: name.to_string(),
-                            src: self.project.source(file),
-                            at: conn.name.span.into(),
-                            first: first.into(),
-                        });
+                    let designator = ConnectorName::from(name);
+                    if let Some(&first) = connector_names.get(&designator) {
+                        let problem =
+                            self.duplicate(DeclaredName::Connector, name, conn.name.span, first);
+                        self.problems.push(problem);
                     } else {
-                        connector_names.insert(name, conn.name.span);
+                        connector_names.insert(designator, conn.name.span);
                     }
                     let cref = ConnectorRef {
                         name,
@@ -87,15 +87,16 @@ impl<'a> Resolver<'a> {
                 }
                 Member::ConnectorInstance(conn) => {
                     let name = ConnectorName::from(conn.name.node.as_str());
-                    if let Some(first) = connector_names.get(conn.name.node.as_str()) {
-                        self.problems.push(Problem::DuplicateConnectorName {
-                            name: name.to_string(),
-                            src: self.project.source(file),
-                            at: conn.name.span.into(),
-                            first: (*first).into(),
-                        });
+                    if let Some(&first) = connector_names.get(&name) {
+                        let problem = self.duplicate(
+                            DeclaredName::Connector,
+                            name.as_str(),
+                            conn.name.span,
+                            first,
+                        );
+                        self.problems.push(problem);
                     } else {
-                        connector_names.insert(conn.name.node.as_str(), conn.name.span);
+                        connector_names.insert(name.clone(), conn.name.span);
                         connectors.insert(
                             name,
                             ConnectorInstFacts {
@@ -197,16 +198,17 @@ impl<'a> Resolver<'a> {
                 Member::Property(_) => {} // checked in validate
                 Member::Cable(cable) => {
                     // endpoints resolved in pass 2; here, guard the designator.
-                    let n = cable.name.node.as_str();
-                    if let Some(&first) = cable_names.get(n) {
-                        self.problems.push(Problem::DuplicateCableName {
-                            name: n.to_string(),
-                            src: self.project.source(file),
-                            at: cable.name.span.into(),
-                            first: first.into(),
-                        });
+                    let name = CableName::from(cable.name.node.as_str());
+                    if let Some(&first) = cable_names.get(&name) {
+                        let problem = self.duplicate(
+                            DeclaredName::Cable,
+                            name.as_str(),
+                            cable.name.span,
+                            first,
+                        );
+                        self.problems.push(problem);
                     } else {
-                        cable_names.insert(n, cable.name.span);
+                        cable_names.insert(name, cable.name.span);
                     }
                 }
                 Member::Definition(child) => {
@@ -221,6 +223,8 @@ impl<'a> Resolver<'a> {
         self.defs[id].instances = instances;
         self.defs[id].inlines = inlines;
         self.defs[id].splices = splices;
+        self.defs[id].connector_names = connector_names;
+        self.defs[id].cable_names = cable_names;
         self.defs[id].nested = nested;
         id
     }

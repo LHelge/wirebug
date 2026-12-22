@@ -1499,14 +1499,16 @@ so one run reports many. Errors fail the run; warnings fail only under
   `fragment`, or a `use` of the name) merges the `extend`'s file, the help
   naming the `use` to add there with its path (`Project::import_path`),
   else `NotInScope`, naming the defining file when there is one; an
-  instance/port name declared in two fragments of
-  one merged component (the ordinary `duplicate_instance`/`duplicate_port`,
-  reported once across the group). The first declaration behind a
-  `duplicate_instance`, `duplicate_port`, `duplicate_type` or
-  `duplicate_connector_type` is a second label when it is in the repeat's
+  instance, port, connector or cable name declared in two fragments of
+  one merged component (the ordinary `duplicate_instance`,
+  `duplicate_port`, `duplicate_connector_name` and `duplicate_cable_name`,
+  each repeat reported once across the group;
+  `Resolver::validate_merge_groups`). The first declaration behind one of
+  those four, a `duplicate_type` or a `duplicate_connector_type` is a
+  second label when it is in the repeat's
   file, else (another fragment, or a type `use`d from two files) a
   `#[related]` `FirstDeclaration` note with its own source;
-  `Resolver::duplicate` builds all four, from the two spans' files. A
+  `Resolver::duplicate` builds all six, from the two spans' files. A
   cable's wire endpoints resolve exactly
   like a loose wire's. A view kind no renderer implements is
   `unknown_view_kind` (so `check` catches it; render's own guard is a

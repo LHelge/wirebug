@@ -3,4 +3,12 @@ use Lamp from "components/lamp.wb";
 extend Vehicle {
     horn: Lamp "Second horn";
     port gnd "GND again";
+
+    connector j1 "A second j1" {
+        port ret "RET" pin 1;
+    }
+
+    cable w1 "Horn return" {
+        wire black 1 [ret, gnd];
+    }
 }

@@ -702,7 +702,9 @@ pub enum Problem {
         at: SourceSpan,
     },
 
-    /// Two connectors in one component share a designator.
+    /// Two connectors in one component share a designator. The first is
+    /// a label in the repeat's file, else (another `extend` fragment's) a
+    /// related note.
     #[error("duplicate connector designator `{name}`")]
     #[diagnostic(
         code(wirebug::duplicate_connector_name),
@@ -715,7 +717,9 @@ pub enum Problem {
         #[label("reused here")]
         at: SourceSpan,
         #[label("first used here")]
-        first: SourceSpan,
+        first: Option<SourceSpan>,
+        #[related]
+        first_elsewhere: Vec<FirstDeclaration>,
     },
 
     /// A connector (inline or typed) claims the same physical pin twice.
@@ -806,7 +810,9 @@ pub enum Problem {
         at: SourceSpan,
     },
 
-    /// Two cables in one component share a designator.
+    /// Two cables in one component share a designator. The first is
+    /// a label in the repeat's file, else (another `extend` fragment's) a
+    /// related note.
     #[error("duplicate cable designator `{name}`")]
     #[diagnostic(
         code(wirebug::duplicate_cable_name),
@@ -819,7 +825,9 @@ pub enum Problem {
         #[label("reused here")]
         at: SourceSpan,
         #[label("first used here")]
-        first: SourceSpan,
+        first: Option<SourceSpan>,
+        #[related]
+        first_elsewhere: Vec<FirstDeclaration>,
     },
 
     /// A wire inside a `cable` block does not have exactly two endpoints.
@@ -1414,11 +1422,15 @@ pub struct FirstDeclaration {
 }
 
 /// What a name declared twice names ([`FirstDeclaration`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeclaredName {
     /// An instance or an inline connector, which share one namespace.
     Instance,
     Port,
+    /// A connector's designator.
+    Connector,
+    /// A cable's designator.
+    Cable,
     ComponentType,
     ConnectorType,
 }
@@ -1428,7 +1440,9 @@ impl DeclaredName {
     /// the repeat's file or in another.
     fn first_label(self) -> &'static str {
         match self {
-            DeclaredName::Instance => "first used here",
+            DeclaredName::Instance | DeclaredName::Connector | DeclaredName::Cable => {
+                "first used here"
+            }
             DeclaredName::Port => "first declared here",
             DeclaredName::ComponentType | DeclaredName::ConnectorType => "first defined here",
         }
@@ -1440,6 +1454,8 @@ impl std::fmt::Display for DeclaredName {
         f.write_str(match self {
             DeclaredName::Instance => "instance name",
             DeclaredName::Port => "port name",
+            DeclaredName::Connector => "connector designator",
+            DeclaredName::Cable => "cable designator",
             DeclaredName::ComponentType => "component type",
             DeclaredName::ConnectorType => "connector type",
         })

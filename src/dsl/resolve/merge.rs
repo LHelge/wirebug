@@ -186,56 +186,23 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Flat-namespace guards: within a merged component, an instance or port
-    /// name declared in two fragments is a duplicate, reported once.
+    /// Flat-namespace guards: within a merged component, an instance, port,
+    /// connector or cable name declared in two fragments is a duplicate,
+    /// reported once.
     pub(super) fn validate_merge_groups(&mut self) {
-        let groups = std::mem::take(&mut self.groups.groups);
         let mut problems = Vec::new();
-        for group in &groups {
-            if group.len() < 2 {
-                continue;
-            }
-            let mut instances: HashMap<String, Span> = HashMap::new();
-            let mut ports: HashMap<String, Span> = HashMap::new();
+        for group in &self.groups.groups {
+            let mut seen: HashMap<(DeclaredName, &str), Span> = HashMap::new();
             for &f in group {
-                // Instances and inlines share one namespace across fragments.
-                let named = self.defs[f]
-                    .instances
-                    .iter()
-                    .map(|(name, facts)| (name, facts.ast.name.span))
-                    .chain(
-                        self.defs[f]
-                            .inlines
-                            .iter()
-                            .map(|(name, facts)| (name, facts.ast.name.span)),
-                    );
-                for (name, span) in named {
-                    if let Some(first) = instances.get(name.as_str()).copied() {
-                        problems.push(self.duplicate(
-                            DeclaredName::Instance,
-                            name.as_str(),
-                            span,
-                            first,
-                        ));
+                for (what, name, span) in self.defs[f].declared_names() {
+                    if let Some(&first) = seen.get(&(what, name)) {
+                        problems.push(self.duplicate(what, name, span, first));
                     } else {
-                        instances.insert(name.to_string(), span);
-                    }
-                }
-                for (name, facts) in &self.defs[f].ports {
-                    if let Some(first) = ports.get(name.as_str()).copied() {
-                        problems.push(self.duplicate(
-                            DeclaredName::Port,
-                            name.as_str(),
-                            facts.span,
-                            first,
-                        ));
-                    } else {
-                        ports.insert(name.to_string(), facts.span);
+                        seen.insert((what, name), span);
                     }
                 }
             }
         }
-        self.groups.groups = groups;
         self.problems.extend(problems);
     }
 
@@ -562,6 +529,25 @@ mod tests {
                 "wirebug::duplicate_port @ loom.wb: redeclared here `gnd`",
                 "port name `gnd` first declared here @ main.wb: first declared here `gnd`",
             ),
+            (
+                "connector j1 { port a \"A\" pin 1; }",
+                "connector j1 { port b \"B\" pin 1; }",
+                "wirebug::duplicate_connector_name @ loom.wb: reused here `j1`",
+                "connector designator `j1` first used here @ main.wb: first used here `j1`",
+            ),
+            // A typed connector's designator is one like an inline body's.
+            (
+                "connector j1 { port a \"A\" pin 1; }",
+                "connector j1: Plug { port b \"B\" pin 1; }",
+                "wirebug::duplicate_connector_name @ loom.wb: reused here `j1`",
+                "connector designator `j1` first used here @ main.wb: first used here `j1`",
+            ),
+            (
+                "cable w1 { }",
+                "cable w1 { }",
+                "wirebug::duplicate_cable_name @ loom.wb: reused here `w1`",
+                "cable designator `w1` first used here @ main.wb: first used here `w1`",
+            ),
         ] {
             let p = problems(&[
                 (
@@ -573,7 +559,10 @@ mod tests {
                 ),
                 (
                     "loom.wb",
-                    &format!("use leaf from \"leaf.wb\";\nextend vehicle {{ {extend} }}\n"),
+                    &format!(
+                        "use leaf from \"leaf.wb\";\nconnector_type Plug \"Plug 1p\" {{ }}\n\
+                         extend vehicle {{ {extend} }}\n"
+                    ),
                 ),
                 ("leaf.wb", LEAF),
             ]);
@@ -591,6 +580,60 @@ mod tests {
             placed(&p),
             ["wirebug::duplicate_port @ main.wb: redeclared here `gnd`, first declared here `gnd`"]
         );
+    }
+
+    #[test]
+    fn each_repeat_of_a_designator_is_reported_once() {
+        for (one, code, noun) in [
+            (
+                "connector x { }",
+                "duplicate_connector_name",
+                "connector designator",
+            ),
+            ("cable x { }", "duplicate_cable_name", "cable designator"),
+        ] {
+            let repeat = format!("wirebug::{code} @ loom.wb: reused here `x`");
+            let note = format!("{noun} `x` first used here @ main.wb: first used here `x`");
+            // The repeat within the one body, and no echo from the merge.
+            let p = problems(&[
+                ("main.wb", "fragment \"loom.wb\";\ncomponent vehicle { }\n"),
+                ("loom.wb", &format!("extend vehicle {{ {one} {one} }}\n")),
+            ]);
+            assert_eq!(placed(&p), [format!("{repeat}, first used here `x`")]);
+
+            // One in the root, one in each of two fragments.
+            let p = problems(&[
+                (
+                    "main.wb",
+                    &format!(
+                        "fragment \"loom.wb\";\nfragment \"aft.wb\";\n\
+                         component vehicle {{ {one} }}\n"
+                    ),
+                ),
+                ("loom.wb", &format!("extend vehicle {{ {one} }}\n")),
+                ("aft.wb", &format!("extend vehicle {{ {one} }}\n")),
+            ]);
+            assert_eq!(
+                placed(&p),
+                [
+                    repeat.clone(),
+                    note.clone(),
+                    repeat.replace("loom.wb", "aft.wb"),
+                    note
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_connector_a_cable_and_an_instance_may_share_a_name_across_fragments() {
+        // As within one body: each kind has a namespace of its own.
+        let p = problems(&[(
+            "main.wb",
+            "component leaf { }\ncomponent vehicle { connector x { } }\n\
+             extend vehicle { cable x { } }\nextend vehicle { x: leaf; }\n",
+        )]);
+        assert!(p.is_empty(), "unexpected problems: {:?}", codes(&p));
     }
 
     #[test]
