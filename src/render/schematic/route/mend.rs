@@ -37,8 +37,8 @@ const MAX_PUSHED: usize = 2;
 /// hardly ever doubles one; the way round a box mostly makes it several
 /// times as long, where a step or two more between the boxes would have
 /// done, so there the overlap is left and reported instead. The steps, one
-/// port pitch, are for the shortest wires: two bends more take one of five
-/// steps to eleven without leaving the gap.
+/// port pitch, are for the shortest wires: moving out of another's way takes
+/// one of six steps to fourteen without going round anything.
 const MAX_STRETCH: f64 = 2.0;
 const STRETCH_STEPS: f64 = 2.0;
 
@@ -504,8 +504,10 @@ mod tests {
     use super::*;
     use crate::dsl::ir::PortName;
     use crate::render::geometry::Side;
+    use crate::render::schematic::layout::{Connection, Grid, Placement};
     use crate::render::schematic::route::geometry::Rect;
     use crate::render::schematic::route::visibility::Ovg;
+    use crate::render::schematic::tests::{design_from, view_of};
 
     const STEP: f64 = 15.0;
 
@@ -687,6 +689,71 @@ mod tests {
         for (before, after) in lengths {
             assert!(after <= before + 2.0 + EPS, "{before} to {after}");
         }
+    }
+
+    /// `b.p3`–`b.p5`, a loop of six steps beside its own box, makes room for
+    /// `a.p6`–`b.p0`, which is then parted from `b.p1`–`a.p10`. It takes the
+    /// whole allowance beyond twice its length.
+    #[test]
+    fn a_short_wire_may_grow_two_steps_past_twice_its_length_to_part_others() {
+        let design = design_from(
+            r#"
+component sys {
+    a: node;
+    b: node;
+    wire red 1 [b.p3, b.p5];
+    wire blue 1 [b.p6, a.p5];
+    wire green 1 [a.p6, b.p0];
+    wire yellow 1 [a.p9, a.p0];
+    wire orange 1 [b.p1, a.p10];
+    component node {
+        pub port p0 "P0";
+        pub port p1 "P1";
+        pub port p2 "P2";
+        pub port p3 "P3";
+        pub port p4 "P4";
+        pub port p5 "P5";
+        pub port p6 "P6";
+        pub port p7 "P7";
+        pub port p9 "P9";
+        pub port p10 "P10";
+    }
+}
+"#,
+        );
+        use Side::{East, North, South, West};
+        let a = [
+            ("p0", West),
+            ("p2", West),
+            ("p3", West),
+            ("p5", East),
+            ("p6", East),
+            ("p9", South),
+            ("p10", South),
+        ];
+        let b = [
+            ("p0", West),
+            ("p1", West),
+            ("p3", East),
+            ("p4", East),
+            ("p5", East),
+            ("p6", North),
+            ("p7", North),
+        ];
+        let view = view_of("sys", &[("a", 0.0, 2.0, &a), ("b", 0.0, 16.0, &b)]);
+        let grid = Grid::new(STEP);
+        let subject = design.get(&design.root).expect("the root");
+        let placement = Placement::compute(&design, subject, &view, grid).expect("places");
+        let router = Router::build(&placement, STEP);
+        let connections = placement.connections();
+        let pairs: Vec<_> = connections.iter().map(|c| (c.a, c.b)).collect();
+        let nets = Connection::net_ids(&connections);
+
+        let routed = router
+            .route_all(&pairs, &nets, grid.pitch())
+            .expect("routes");
+        assert!(routed.shared.is_empty(), "{:?}", routed.shared);
+        assert_eq!(length(&routed.wires[0]) / STEP, 14.0);
     }
 
     #[test]
