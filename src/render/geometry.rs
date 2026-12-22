@@ -17,6 +17,25 @@ impl Point {
     pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
+
+    /// The straight-line distance to `other`.
+    pub(crate) fn distance(self, other: Self) -> f64 {
+        (other.x - self.x).hypot(other.y - self.y)
+    }
+
+    /// The point `by` units from here in a straight line toward `other`;
+    /// this point itself when the two coincide.
+    pub(crate) fn toward(self, other: Self, by: f64) -> Self {
+        let distance = self.distance(other);
+        if distance == 0.0 {
+            return self;
+        }
+        let t = by / distance;
+        Self::new(
+            self.x + t * (other.x - self.x),
+            self.y + t * (other.y - self.y),
+        )
+    }
 }
 
 /// An axis-aligned box in world coordinates: a drawn component, pin table
@@ -33,6 +52,16 @@ pub(crate) struct Bounds {
 const EPS: f64 = 1e-6;
 
 impl Bounds {
+    /// World x of the right edge.
+    pub(crate) fn right(&self) -> f64 {
+        self.origin.x + self.width
+    }
+
+    /// World y of the bottom edge.
+    pub(crate) fn bottom(&self) -> f64 {
+        self.origin.y + self.height
+    }
+
     /// Whether the two boxes share interior area. Boxes that only touch
     /// along an edge or at a corner do not overlap.
     pub(crate) fn overlaps(&self, other: &Bounds) -> bool {

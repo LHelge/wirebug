@@ -18,6 +18,7 @@
 //!   wires.
 
 mod bezier;
+mod column;
 mod draw;
 pub(super) mod layout;
 
@@ -69,6 +70,15 @@ pub(super) const CABLE_GAP: f64 = 24.0;
 /// is kept, where the gap between its ends allows: a lane narrower than its
 /// annotation needs cuts the annotation short instead.
 pub(super) const LANE_MIN_LEAD: f64 = 4.0 * NODE_PAD;
+/// How far beside its column a conductor between two boxes of one column
+/// runs, and so how far it visibly leads out of each pin: room for the
+/// annotation written along it.
+pub(super) const COLUMN_LEAD: f64 = 20.0;
+/// Distance between two such conductors side by side: the annotation of
+/// one fits between them.
+pub(super) const COLUMN_PITCH: f64 = 16.0;
+/// Radius of the corners such a conductor turns.
+pub(super) const COLUMN_BEND: f64 = 8.0;
 /// Nominal width of one half-twist in a braided (twisted-pair) box run.
 pub(super) const TWIST_PITCH: f64 = 28.0;
 /// Half-twists in the symbolic braid section — the drafting idiom is a few
@@ -1274,7 +1284,7 @@ component sys {
         // the spine, so each is one curve, with no lane.
         assert_eq!(layout.loose.len(), 2);
         assert!(layout.loose.iter().all(|w| w.to == splice.centre));
-        assert!(layout.loose.iter().all(|w| w.lane.is_none()));
+        assert!(layout.loose.iter().all(|w| w.lane().is_none()));
         assert_eq!(layout.cable_boxes[0].strands[0].left_attach, splice.centre);
         // The pins face the splice they run to.
         use crate::render::geometry::Side;
@@ -1361,7 +1371,7 @@ component sys {
         assert!(layout.cable_boxes.is_empty());
         assert_eq!(layout.loose.len(), 2);
         for wire in &layout.loose {
-            assert!(wire.lane.is_none());
+            assert!(wire.lane().is_none());
             assert_eq!(wire.curves().len(), 1);
         }
     }
@@ -1398,7 +1408,7 @@ component sys {
         let [wire] = layout.loose.as_slice() else {
             panic!("one loose wire");
         };
-        assert!(wire.lane.is_none(), "nothing to clear: no lane");
+        assert!(wire.lane().is_none(), "nothing to clear: no lane");
 
         let svg = render(&design, &view);
         let cable_box = svg.find("class=\"connector cable-box\"").expect("box");
@@ -1417,7 +1427,7 @@ component sys {
             .iter()
             .find(|w| w.label.as_deref() == Some("HORN"))
             .expect("HORN");
-        assert!(horn.lane.is_some(), "HORN runs in a lane");
+        assert!(horn.lane().is_some(), "HORN runs in a lane");
         let b = horn_loom
             .cable_boxes
             .iter()
@@ -1442,7 +1452,7 @@ component sys {
                 .iter()
                 .find(|w| w.label.as_deref().is_some_and(|l| l.starts_with(label)))
                 .expect("wire");
-            (wire, wire.lane.expect("lane"))
+            (wire, wire.lane().expect("lane"))
         };
         let (wake, lane) = lane_of("WAKE");
         let (left, right) = (wake.from.x.min(wake.to.x), wake.from.x.max(wake.to.x));
@@ -1534,7 +1544,7 @@ component sys {
         let lanes: Vec<(Option<&str>, layout::Lane)> = pump
             .loose
             .iter()
-            .map(|w| (w.label.as_deref(), w.lane.expect("crosses the spine")))
+            .map(|w| (w.label.as_deref(), w.lane().expect("crosses the spine")))
             .collect();
         let [(Some("WAKE"), wake), (Some("FAULT"), fault)] = lanes.as_slice() else {
             panic!("WAKE and FAULT, in source order: {lanes:?}");
@@ -1547,8 +1557,8 @@ component sys {
         assert!(fault.right - fault.left >= widest);
         // Each annotation sits over its own lane's run.
         for wire in &pump.loose {
-            let lane = wire.lane.expect("lane");
-            let at = wire.annotation_at();
+            let lane = wire.lane().expect("lane");
+            let at = wire.annotation_spot().at;
             assert_eq!(at.y, lane.y - 4.0);
             assert!(lane.left < at.x && at.x < lane.right);
         }
@@ -1569,14 +1579,170 @@ component sys {
         };
         // From the ECU across the spine to the splice: through a lane, and
         // still converging on the splice's dot.
-        assert!(to_splice.lane.is_some());
+        assert!(to_splice.lane().is_some());
         assert_eq!(to_splice.to, splice.centre);
         let curves = to_splice.curves();
         assert_eq!(curves.last().map(|c| c.p3), Some(splice.centre));
         // From the splice on to the lamp, both right of the spine: a
         // single curve.
-        assert!(from_splice.lane.is_none());
+        assert!(from_splice.lane().is_none());
         assert_eq!(from_splice.curves().len(), 1);
+    }
+
+    /// The layout of the `same_column_project` view titled `title`.
+    fn same_column_layout(title: &str) -> HarnessLayout {
+        fixture_harness_layouts()
+            .into_iter()
+            .find(|(name, _)| name.ends_with(&format!("same_column_project: {title}")))
+            .map(|(_, layout)| layout)
+            .unwrap_or_else(|| panic!("view {title:?}"))
+    }
+
+    /// The loose wire labelled `label`.
+    fn loose<'l>(layout: &'l HarnessLayout, label: &str) -> &'l layout::LooseWire {
+        layout
+            .loose
+            .iter()
+            .find(|w| w.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("wire {label:?}"))
+    }
+
+    /// The x of the lane beside a column `wire` runs in.
+    fn column_lane(wire: &layout::LooseWire) -> f64 {
+        match &wire.route {
+            layout::LooseRoute::Column(detour) => match detour.run {
+                column::Run::Lane { x, .. } => x,
+                run => panic!("one lane: {run:?}"),
+            },
+            route => panic!("beside its column: {route:?}"),
+        }
+    }
+
+    /// Regression: a conductor between two connectors of one column was a
+    /// near-vertical curve behind their tables. No conductor's path, and no
+    /// loose wire's annotation, is behind any connector any more, and the
+    /// canvas keeps its margin round every path.
+    #[test]
+    fn conductors_within_a_column_clear_every_connector() {
+        const EPS: f64 = 1e-6;
+        for title in ["Two columns", "Opposite sides", "One column"] {
+            let layout = same_column_layout(title);
+            let vb = layout.viewbox(false);
+            let leads = layout.cable_boxes.iter().flat_map(|cable| {
+                let (left, right) = (cable.origin.x, cable.bounds().right());
+                cable
+                    .strands
+                    .iter()
+                    .flat_map(move |s| s.lead_in(left).into_iter().chain(s.lead_out(right)))
+            });
+            let curves = layout.loose.iter().flat_map(|w| w.curves()).chain(leads);
+            for p in curves.flat_map(|c| (0..=64).map(move |i| c.point_at(f64::from(i) / 64.0))) {
+                for node in &layout.nodes {
+                    let b = node.bounds();
+                    let inside = p.x > b.origin.x + EPS
+                        && p.x < b.right() - EPS
+                        && p.y > b.origin.y + EPS
+                        && p.y < b.bottom() - EPS;
+                    assert!(!inside, "{title}: {p:?} is behind {:?}", node.title);
+                }
+                assert!(p.x >= vb.x + SVG_MARGIN - EPS, "{title}: {p:?}");
+                assert!(p.x <= vb.x + vb.width - SVG_MARGIN + EPS, "{title}: {p:?}");
+            }
+            for wire in &layout.loose {
+                for node in &layout.nodes {
+                    assert!(
+                        !wire.annotation_bounds().overlaps(&node.bounds()),
+                        "{title}: {:?} is behind {:?}",
+                        wire.annotation(),
+                        node.title
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wires_down_a_column_run_on_its_outer_side_in_lanes_of_their_own() {
+        let layout = same_column_layout("Two columns");
+        let [supply, sense, wake] =
+            ["SUPPLY", "SENSE", "WAKE"].map(|label| column_lane(loose(&layout, label)));
+        let left = |title: &str| {
+            let node = layout.nodes.iter().find(|n| n.title == title);
+            node.expect("node").origin.x
+        };
+        // Past the wider fuse box, the longest wire outermost.
+        assert_eq!(supply, left("Fuse box") - COLUMN_LEAD);
+        assert_eq!(sense, supply - COLUMN_PITCH);
+        assert_eq!(wake, sense - COLUMN_PITCH);
+        // The right-hand column's own wire goes round its right side.
+        let tacho = loose(&layout, "TACHO");
+        assert!(column_lane(tacho) > tacho.from.x.max(tacho.to.x));
+    }
+
+    /// The motor's ground pin faces the ECU across the drawing, so the rail
+    /// on to the fan leaves by that side too, and the fan's pin follows.
+    #[test]
+    fn a_pin_turned_by_another_conductor_turns_the_pin_below_it() {
+        let layout = same_column_layout("Two columns");
+        let [_, down] = layout
+            .loose
+            .iter()
+            .filter(|w| w.label.as_deref() == Some("GND"))
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("the rail's two segments");
+        };
+        assert!(column_lane(down) < down.from.x.min(down.to.x));
+    }
+
+    #[test]
+    fn a_wire_between_pins_turned_opposite_ways_crosses_between_their_tables() {
+        let layout = same_column_layout("Opposite sides");
+        let layout::LooseRoute::Column(detour) = &loose(&layout, "LINK").route else {
+            panic!("beside the column");
+        };
+        let column::Run::Crossing { y, .. } = detour.run else {
+            panic!("across the column: {detour:?}");
+        };
+        let node = |title: &str| {
+            let node = layout.nodes.iter().find(|n| n.title == title);
+            node.expect("node").bounds()
+        };
+        assert!(node("Middle").bottom() < y && y < node("Lower").origin.y);
+    }
+
+    /// A cable whose box is in the column of the connectors it joins is
+    /// entered at its left edge and left at its right one, from outside.
+    #[test]
+    fn a_cable_box_within_the_column_is_entered_from_beside_it() {
+        let layout = same_column_layout("One column");
+        let [bus] = layout.cable_boxes.as_slice() else {
+            panic!("one cable");
+        };
+        let (left, right) = (bus.origin.x, bus.bounds().right());
+        for strand in &bus.strands {
+            let (lead_in, lead_out) = (strand.lead_in(left), strand.lead_out(right));
+            let entry = lead_in.last().expect("a lead");
+            assert_eq!(
+                entry.p3,
+                crate::render::geometry::Point::new(left, strand.row_y)
+            );
+            assert!(entry.p0.x < left, "from the left of the box");
+            assert!(lead_out[0].p3.x > right, "out to its right");
+        }
+    }
+
+    #[test]
+    fn an_annotation_beside_a_column_reads_along_its_wire_and_is_cut_to_it() {
+        let layout = same_column_layout("One column");
+        let [wire] = layout.loose.as_slice() else {
+            panic!("one loose wire");
+        };
+        assert!(wire.annotation_spot().upward);
+        assert!(wire.annotation().ends_with('…'));
+        let text = wire.annotation_bounds();
+        assert!(text.height > text.width);
+        assert!(text.origin.y >= wire.from.y && text.bottom() <= wire.to.y);
     }
 
     /// Build the layout for `view` against `design`'s subject instance.
@@ -1629,7 +1795,7 @@ component sys {
         }
         for w in &layout.loose {
             let lane = w
-                .lane
+                .lane()
                 .map(|l| format!(" lane y={:.0} {:.0}..{:.0}", l.y, l.left, l.right))
                 .unwrap_or_default();
             writeln!(s, "loose {} {}->{}{lane}", w.color, pt(w.from), pt(w.to)).unwrap();
@@ -1698,7 +1864,7 @@ component sys {
             }
         }
         for wire in &layout.loose {
-            if let Some(lane) = wire.lane {
+            if let Some(lane) = wire.lane() {
                 let room = lane.right - lane.left - 2.0 * NODE_PAD;
                 texts.push((wire.annotation(), CABLE_LABEL_FONT, room));
             }

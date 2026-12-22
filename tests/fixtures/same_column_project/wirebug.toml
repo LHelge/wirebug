@@ -1,0 +1,5 @@
+[project]
+name = "same-column-project"
+version = "0.1.0"
+description = "Same-column fixture: conductors between connectors one above the other in a harness view"
+revision = "fixture"

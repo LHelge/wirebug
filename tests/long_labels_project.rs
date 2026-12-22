@@ -116,7 +116,8 @@ fn a_long_cable_type_fits_its_cable_box() {
 #[test]
 fn a_long_loose_wire_label_at_the_edge_stays_on_the_canvas() {
     let svg = view_svg("Side markers");
-    let label = "SIDE MARKER LAMP COMMON GROUND RETURN TO THE REAR CROSS MEMBER";
+    let label =
+        "SIDE MARKER LAMP COMMON GROUND RETURN TO THE REAR CROSS MEMBER LEFT OF THE TOW BAR";
     let at = svg.find(label).expect("the label is drawn whole");
     let centre = text_attribute(&svg, at, "x");
     // In DejaVu Sans at 9 px a capital is at least 5 px wide on average.

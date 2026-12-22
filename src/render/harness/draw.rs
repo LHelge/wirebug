@@ -5,7 +5,8 @@ use svg::node::element::{Circle, Group, Line, Path, Rectangle, Text, Title};
 
 use super::bezier::{Cubic, FLEX, flex};
 use super::layout::{
-    CableBox, ConnectorNode, DrainRow, LooseWire, SpliceNode, SpliceText, braid_partners,
+    AnnotationSpot, CableBox, ConnectorNode, DrainRow, LooseWire, SpliceNode, SpliceText,
+    braid_partners,
 };
 use super::{
     BADGE_INSET, BADGE_SIZE, CABLE_LABEL_FONT, HEADER_HEIGHT, NODE_PAD, PIN_DOT_RADIUS, ROW_HEIGHT,
@@ -232,9 +233,9 @@ fn braid_d(from: Point, to_x: f64, other_y: f64, xa: f64, xb: f64) -> String {
 }
 
 /// A declared cable as a titled box with one coloured strand per row: each
-/// strand flexes in from its left connector, runs across the box — straight,
+/// strand leads in from its left connector, runs across the box — straight,
 /// or braided with its partner when the cable is a twisted pair — and
-/// flexes out to its right connector.
+/// leads out to its right connector.
 pub(super) fn render_cable_box(cb: &CableBox) -> Group {
     let (ox, oy) = (cb.origin.x, cb.origin.y);
 
@@ -306,7 +307,7 @@ pub(super) fn render_cable_box(cb: &CableBox) -> Group {
         let entry = Point::new(left_edge.x, strand.row_y);
         let exit = Point::new(right_edge.x, strand.row_y);
 
-        let lead_in = flex(strand.left_attach, entry, FLEX).path_d();
+        let lead_in = Cubic::chain_d(&strand.lead_in(entry.x));
         let run = match partner[i] {
             Some(j) => {
                 let (xa, xb) = braid_span(i, j);
@@ -314,7 +315,7 @@ pub(super) fn render_cable_box(cb: &CableBox) -> Group {
             }
             None => format!("M{},{} L{},{}", entry.x, entry.y, exit.x, exit.y),
         };
-        let lead_out = flex(exit, strand.right_attach, FLEX).path_d();
+        let lead_out = Cubic::chain_d(&strand.lead_out(exit.x));
         group = add_strand(group, &strand.color, &[lead_in, run, lead_out]);
 
         // A braided run only sits on its own row over the straight ends, so
@@ -420,19 +421,23 @@ fn render_drain(cb: &CableBox, drain: &DrainRow) -> Group {
 }
 
 /// A loose wire (no cable), along its [`LooseWire::curves`] — through its
-/// lane on the spine (flexed in, a straight run, flexed out) or one flexed
-/// bezier pin-to-pin — as one path per layer, so a host picks the wire out
-/// as one element; annotated where [`LooseWire::annotation_at`] says, the
-/// full text in a `<title>` when its lane cut it short.
+/// lane on the spine (flexed in, a straight run, flexed out), round the
+/// column its ends share, or one flexed bezier pin-to-pin — as one path per
+/// layer, so a host picks the wire out as one element; annotated where
+/// [`LooseWire::annotation_spot`] says, the full text in a `<title>` when
+/// its run was too short for it.
 pub(super) fn render_loose(wire: &LooseWire) -> Group {
     let d = Cubic::chain_d(&wire.curves());
-    let at = wire.annotation_at();
+    let AnnotationSpot { at, upward } = wire.annotation_spot();
     let (shown, full) = (wire.annotation(), wire.full_annotation());
     let shortened = shown != full;
     let mut annotation = Text::new(shown)
         .set("class", "cable-label")
         .set("x", at.x)
         .set("y", at.y);
+    if upward {
+        annotation = annotation.set("transform", format!("rotate(-90 {} {})", at.x, at.y));
+    }
     // A shortened annotation keeps the full text as its tooltip.
     if shortened {
         annotation = annotation.add(Title::new(full));
