@@ -316,7 +316,7 @@ mod tests {
         let a_stub = Point::new(10.0, 0.0);
         let b = Point::new(100.0, 100.0);
         let b_stub = Point::new(90.0, 100.0);
-        let avoid = [[Point::new(0.0, 50.0), Point::new(20.0, 50.0)]];
+        let avoid = vec![Point::new(0.0, 50.0), Point::new(20.0, 50.0)];
         let extra = [
             a,
             a_stub,
@@ -330,7 +330,7 @@ mod tests {
         let sb = ovg.node_at(b_stub).unwrap();
 
         let mut tolls = Tolls::new(&ovg, &[], &[]);
-        tolls.cross(&ovg, &avoid[0]);
+        tolls.cross_others(&ovg, &[avoid], &[1], 0);
         let nodes = search(&ovg, &tolls, (a, Dir::East, sa), (b, Dir::East, sb));
         let mut path = vec![a];
         path.extend(nodes.iter().map(|&n| ovg.position(n)));

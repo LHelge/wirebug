@@ -2,6 +2,7 @@
 // router's tie-break alone decides which one is drawn, so rendering must
 // settle it the same way every time.
 use Unit from "components/unit.wb";
+use Supply from "components/supply.wb";
 
 component Rig {
     top:    Unit "Top";
@@ -9,10 +10,16 @@ component Rig {
     left:   Unit "Left";
     right:  Unit "Right";
     beside: Unit "Beside";
+    source:  Supply "Source";
+    battery: Supply "Battery";
+    load:    Supply "Load";
 
     wire black 1 [top.gnd, bottom.gnd];
     wire red   1 [left.sig, right.sig];
     wire blue  1 [bottom.sig, beside.sig];
+    wire red   1 [source.pos, battery.pos];
+    wire red   1 [battery.pos, load.pos];
+    wire black 1 [source.neg, battery.neg];
 }
 
 // `top.gnd` faces `bottom`, which stands centred below it: the wire goes
@@ -44,8 +51,9 @@ view schematic "Side By Side" {
     }
 }
 
-// "Stacked" again, with a wire entering `bottom` on the east. It is routed
-// after the one round `bottom`, which is still to leave it the east.
+// No tie: `bottom` stands a step east of `top`, so the way round it on the
+// west is the shorter one. But `beside`'s wire, routed after it, enters
+// `bottom` there, and going round on the east crosses nothing.
 view schematic "Stacked Beside" {
     grid: 20;
 
@@ -53,12 +61,32 @@ view schematic "Stacked Beside" {
         south: gnd;
     }
 
-    include bottom at (0, 8) ports {
-        east:  sig;
+    include bottom at (1, 8) ports {
+        west:  sig;
         south: gnd;
     }
 
-    include beside at (16, 8) ports {
-        west: sig;
+    include beside at (-16, 8) ports {
+        east: sig;
+    }
+}
+
+// Two wires of one net share the rail beside `source` and `battery`, and
+// the return wire has one line of it to cross whichever way it goes. The
+// short way stays beside the boxes; the long one goes out to where the
+// rail turns to `load`.
+view schematic "Shared Rail" {
+    grid: 20;
+
+    include source at (3, 4) ports {
+        east: pos, neg;
+    }
+
+    include battery at (3, 13) ports {
+        east: pos, neg;
+    }
+
+    include load at (22, 8) ports {
+        west: pos;
     }
 }

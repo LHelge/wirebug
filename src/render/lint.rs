@@ -868,9 +868,9 @@ view schematic "V" {{
     #[test]
     fn a_crossover_between_facing_boxes_is_not_reported() {
         // One turn each would put the two wires on one port row for a
-        // stretch; the router gives one of them two turns more. That takes
-        // the four steps two wires need between boxes.
-        for gap in [4, 12] {
+        // stretch; the router gives one of them two turns more, which takes
+        // four steps between the boxes. With three it leads one round a box.
+        for gap in [3, 4, 12] {
             assert!(summary(&crossover(gap)).is_empty(), "{gap} steps");
         }
     }
@@ -878,7 +878,7 @@ view schematic "V" {{
     #[test]
     fn a_crossover_with_no_room_to_part_its_wires_is_reported() {
         assert_eq!(
-            summary(&crossover(3)),
+            summary(&crossover(2)),
             [code("overlapping_wires", &["a", "b"])]
         );
     }

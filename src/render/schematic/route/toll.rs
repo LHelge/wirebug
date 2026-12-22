@@ -7,6 +7,8 @@
 //! its own few nodes, rather than worked out step by step against every
 //! wire.
 
+use indexmap::IndexMap;
+
 use super::BEND_PENALTY;
 use super::geometry::{Dir, Rect};
 use super::visibility::Ovg;
@@ -47,19 +49,57 @@ impl Tolls {
         tolls
     }
 
-    /// Charge for crossing `wire`, the corners of a routed one. Wires cross
-    /// on nodes, where steps end: a step pays for the run it arrives on, so
-    /// a route pays once for each wire it goes over.
-    pub(super) fn cross(&mut self, ovg: &Ovg, wire: &[Point]) {
-        for run in wire.windows(2) {
-            let level = Dir::between(run[0], run[1]).is_level();
-            for node in ovg.nodes_between(run[0], run[1]) {
-                for &(neighbour, dir) in ovg.neighbours(node) {
-                    if dir.is_level() != level {
-                        self.0[neighbour][dir.opposite() as usize] += CROSSING_PENALTY;
-                    }
+    /// Charge for meeting any of `wires`, the corners of the routed wires
+    /// of one net: for each step that arrives on one from off it, whether
+    /// it then goes straight over, turns along it or meets it at a corner.
+    /// Nudging parts wires that run together, and then they mostly cross
+    /// where the one joins or leaves the other. Wires of one net that share
+    /// a line are one line to cross, so a step pays once for the net.
+    fn cross<'w>(
+        &mut self,
+        ovg: &Ovg,
+        wires: impl IntoIterator<Item = &'w Vec<Point>>,
+        marks: &mut Marks,
+    ) {
+        for run in wires.into_iter().flat_map(|wire| wire.windows(2)) {
+            for node in ovg.nodes_on(run[0], run[1]) {
+                marks.meet(node);
+            }
+            for (from, to, dir) in ovg.steps_along(run[0], run[1]) {
+                marks.along[from][dir as usize] = true;
+                marks.along[to][dir.opposite() as usize] = true;
+                marks.meet(from);
+                marks.meet(to);
+            }
+        }
+        for node in marks.met.drain(..) {
+            let along = std::mem::take(&mut marks.along[node]);
+            marks.is_met[node] = false;
+            for &(neighbour, dir) in ovg.neighbours(node) {
+                if !along[dir as usize] {
+                    self.0[neighbour][dir.opposite() as usize] += CROSSING_PENALTY;
                 }
             }
+        }
+    }
+
+    /// Charge as [`Self::cross`] does for every net but `own`: crossing a
+    /// wire of its own net costs a wire nothing, it is a joint either way.
+    /// `nets` names the net of each of `wires`.
+    pub(super) fn cross_others(
+        &mut self,
+        ovg: &Ovg,
+        wires: &[Vec<Point>],
+        nets: &[usize],
+        own: usize,
+    ) {
+        let mut by_net: IndexMap<usize, Vec<&Vec<Point>>> = IndexMap::new();
+        for (wire, &net) in wires.iter().zip(nets).filter(|&(_, &net)| net != own) {
+            by_net.entry(net).or_default().push(wire);
+        }
+        let mut marks = Marks::new(ovg);
+        for wires in by_net.into_values() {
+            self.cross(ovg, wires, &mut marks);
         }
     }
 
@@ -88,6 +128,31 @@ impl Tolls {
     }
 }
 
+/// Which nodes one net's wires meet and which steps out of them they lie
+/// along, while [`Tolls::cross`] works out what the net charges.
+struct Marks {
+    along: Vec<[bool; 4]>,
+    is_met: Vec<bool>,
+    /// The nodes met, each once.
+    met: Vec<usize>,
+}
+
+impl Marks {
+    fn new(ovg: &Ovg) -> Self {
+        Self {
+            along: vec![[false; 4]; ovg.node_count()],
+            is_met: vec![false; ovg.node_count()],
+            met: Vec::new(),
+        }
+    }
+
+    fn meet(&mut self, node: usize) {
+        if !std::mem::replace(&mut self.is_met[node], true) {
+            self.met.push(node);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,22 +176,60 @@ mod tests {
             .sum()
     }
 
+    /// Tolls on `ovg` for the wires of nets 1 and 2, as net 0 pays them.
+    fn crossing(ovg: &Ovg, wires: &[(usize, Vec<(f64, f64)>)]) -> Tolls {
+        let (nets, wires): (Vec<usize>, Vec<Vec<Point>>) = wires
+            .iter()
+            .map(|(net, wire)| (*net, wire.iter().map(|&(x, y)| Point::new(x, y)).collect()))
+            .unzip();
+        let mut tolls = Tolls::new(ovg, &[], &[]);
+        tolls.cross_others(ovg, &wires, &nets, 0);
+        tolls
+    }
+
     #[test]
     fn a_route_pays_once_for_each_wire_it_goes_over() {
         let ovg = grid();
-        let mut tolls = Tolls::new(&ovg, &[], &[]);
-        let wire = [(20.0, 0.0), (20.0, 40.0)].map(|(x, y)| Point::new(x, y));
-        tolls.cross(&ovg, &wire);
+        let tolls = crossing(&ovg, &[(1, vec![(20.0, 0.0), (20.0, 40.0)])]);
         for (from, to) in [(0.0, 40.0), (40.0, 0.0), (10.0, 20.0)] {
             assert_eq!(
                 price(&ovg, &tolls, (from, 20.0), (to, 20.0)),
                 CROSSING_PENALTY
             );
         }
-        // Not for leaving it, for passing its end, nor for running along it.
+        // Not for leaving it, nor again for every step along it.
         assert_eq!(price(&ovg, &tolls, (20.0, 20.0), (40.0, 20.0)), 0);
-        assert_eq!(price(&ovg, &tolls, (0.0, 40.0), (40.0, 40.0)), 0);
         assert_eq!(price(&ovg, &tolls, (20.0, 0.0), (20.0, 40.0)), 0);
+    }
+
+    #[test]
+    fn a_route_pays_for_a_wire_it_meets_at_a_corner_or_joins() {
+        let ovg = grid();
+        let wire = vec![(0.0, 20.0), (20.0, 20.0), (20.0, 40.0)];
+        let tolls = crossing(&ovg, &[(1, wire)]);
+        // Over its corner, either way, and onto it from its line's far end.
+        for (from, to) in [
+            ((20.0, 0.0), (20.0, 20.0)),
+            ((40.0, 20.0), (20.0, 20.0)),
+            ((40.0, 20.0), (0.0, 20.0)),
+        ] {
+            assert_eq!(price(&ovg, &tolls, from, to), CROSSING_PENALTY);
+        }
+    }
+
+    #[test]
+    fn wires_of_one_net_on_one_line_are_one_line_to_cross() {
+        let ovg = grid();
+        let long = vec![(20.0, 0.0), (20.0, 40.0)];
+        let short = vec![(20.0, 10.0), (20.0, 30.0)];
+        let over = |second: usize| {
+            let tolls = crossing(&ovg, &[(1, long.clone()), (second, short.clone())]);
+            price(&ovg, &tolls, (0.0, 20.0), (40.0, 20.0))
+        };
+        assert_eq!(over(1), CROSSING_PENALTY);
+        assert_eq!(over(2), 2 * CROSSING_PENALTY);
+        // A wire of the route's own net is a joint and costs nothing.
+        assert_eq!(over(0), CROSSING_PENALTY);
     }
 
     #[test]

@@ -1609,8 +1609,9 @@ splice fewer than two conductors of its merged component end on
   if the two were joined), named by the first two connections found on one
   line and labelled on an include each ends on. One wire turning on the
   other's line counts too, since it reads as a joint. Two wires that cross
-  over between facing boxes are parted from four steps between the boxes
-  up; more that cross over each other need more than two steps each.
+  over between facing boxes are parted inside a gap of four steps; with
+  less, or more wires, one may be led round a box instead, and what no
+  reroute parts is reported.
   Last, the canvas: each
   renderer's `layout` also reports `ViewLayout.canvas`, the viewBox of the
   view's standalone SVG (titled and stamped, the largest of the output
@@ -2056,12 +2057,16 @@ map. These choices settle the ties a symmetric layout produces:
   takes, of states equally promising, the one farther along and then the
   one found first. The graph keeps its cells in a dense `Vec` in coordinate
   order, not a map.
-- **Later wires.** A wire is weighed against the crossings of those
-  routed before it only, so of two ways round a box it may take the one a
-  later wire then enters by. So once all are routed each wire that crosses
-  anything is routed once more, in connection order, against all the
-  others, and keeps the new route only if it is cheaper
-  (`Router::route_all`). Crossing a wire of its own net costs nothing.
+- **Later wires.** A wire is weighed against those routed before it only,
+  so the way it takes round a box may be the one a later wire then enters
+  by. So once all are routed each wire that pays a toll is routed once
+  more, in connection order, against all the others, and keeps the new
+  route only if it is cheaper (`Router::route_all`): it takes a longer way
+  to cross fewer nets, though a bend still costs as much as ten of them. A
+  toll is due for every arrival on another net's wire (`Tolls::cross`), be
+  it to go over it, to run along it or at its corner, since nudging then
+  draws a crossing beside the place; wires of one net on one line are one
+  line to cross, and crossing its own net costs a wire nothing.
 - **Nudging order.** `nudge::segments::shared_edges` is an `IndexMap`, so
   channels, and the separation constraints built from them, come in the
   order the routes (in connection order) first reach them; the solver
@@ -2074,9 +2079,10 @@ map. These choices settle the ties a symmetric layout produces:
   order, ports in side order, then the enclosure), each against those
   before it; they never feed back into routing.
 
-`tests/fixtures/tied_routes_project` holds the mirror-image ties, and one
-that a later wire settles; a test renders it repeatedly in one process and
-a CLI test in several.
+`tests/fixtures/tied_routes_project` holds the mirror-image ties, a wire
+that only the second look sends round the free side of a box, and one with
+a net's shared rail to cross; a test renders it repeatedly in one process
+and a CLI test in several.
 
 ## Dependencies
 

@@ -1,0 +1,4 @@
+component Supply {
+    pub port pos "+";
+    pub port neg "-";
+}
