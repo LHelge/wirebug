@@ -1,0 +1,5 @@
+[project]
+name = "tight-gap-project"
+version = "0.1.0"
+description = "Schematic fixture: wires that swap places in a gap with no room for it"
+revision = "fixture"

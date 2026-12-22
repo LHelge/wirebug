@@ -578,7 +578,8 @@ pub enum Problem {
 
     /// Two schematic wires of different nets that the router could only
     /// draw along one line, or one turning on the other: the gap they share
-    /// between boxes has no room to hold them apart, and the drawing reads
+    /// between boxes has no room to hold them apart, short of leading one a
+    /// long way round (`render::schematic::route::mend`), and the drawing reads
     /// as if they were joined. A warning: the view still renders,
     /// misleadingly. Labelled on an include each wire ends on.
     #[error(
@@ -588,7 +589,7 @@ pub enum Problem {
         severity(Warning),
         code(wirebug::overlapping_wires),
         help(
-            "the gap they share has no room to draw them apart: wires keep one grid step clear of every box, so two grid steps between boxes hold a single wire, each further wire that turns there takes about two more, and wires that swap places across the gap take more again; move the boxes beside the gap apart, list the ports facing each other in the same order, or put a port on a side with more room"
+            "the gap they share has no room to draw them apart: wires keep one grid step clear of every box, so two grid steps between boxes hold a single wire, each further wire that turns there takes about two more, and two wires that swap places across the gap need four steps, more wires more; move the boxes beside the gap apart, often by a step or two, list the ports facing each other in the same order, or put a port on a side with more room"
         )
     )]
     OverlappingWires {

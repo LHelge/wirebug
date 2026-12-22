@@ -12,11 +12,13 @@
 //! line more between every two ([`super::visibility::Ovg::refined`]). A
 //! route that parts the two but lands on a third wire has that one moved
 //! in turn. New routes are kept only if the whole drawing, nudged again,
-//! has less left on one line. A drawing with nothing to part is left as it
-//! was. What is not parted is reported ([`Routed::shared`]).
+//! has less left on one line, and no wire is much longer than it was before
+//! any mending ([`MAX_STRETCH`]). A drawing with nothing to part is left as
+//! it was. What is not parted is reported ([`Routed::shared`]).
 
 use std::cell::Cell;
 
+use super::astar::Search;
 use super::toll::Tolls;
 use super::{EPS, Graph, RawRoute, Routed, Router, SCALE};
 use crate::render::geometry::Point;
@@ -30,6 +32,15 @@ const MAX_REROUTES: usize = 200;
 /// followed up, and how many of the pairs each newly put on one line.
 const MAX_NEARLY: usize = 4;
 const MAX_PUSHED: usize = 2;
+/// How many times its length before mending a wire may grow to, and how
+/// many grid steps more. A way to part two wires inside the gap they share
+/// hardly ever doubles one; the way round a box mostly makes it several
+/// times as long, where a step or two more between the boxes would have
+/// done, so there the overlap is left and reported instead. The steps, one
+/// port pitch, are for the shortest wires: two bends more take one of five
+/// steps to eleven without leaving the gap.
+const MAX_STRETCH: f64 = 2.0;
+const STRETCH_STEPS: f64 = 2.0;
 
 pub(super) struct Mend<'a> {
     router: &'a Router,
@@ -37,6 +48,9 @@ pub(super) struct Mend<'a> {
     /// The net of each of `pairs`.
     nets: &'a [usize],
     gap: f64,
+    /// How long each wire may be drawn, by its length before any mending,
+    /// so mends that follow each other cannot add up to more.
+    longest: Vec<f64>,
     /// How many wires were routed again so far, up to [`MAX_REROUTES`].
     reroutes: Cell<usize>,
 }
@@ -91,35 +105,45 @@ impl Found {
     }
 }
 
+/// How long a wire is.
+fn length(wire: &[Point]) -> f64 {
+    wire.windows(2)
+        .map(|run| (run[0].x - run[1].x).abs() + (run[0].y - run[1].y).abs())
+        .sum()
+}
+
 /// How plain a set of wires is: their corners and their length.
 fn plainness(wires: &[Vec<Point>]) -> (usize, i64) {
     let corners = wires.iter().map(Vec::len).sum();
-    let length: f64 = wires
-        .iter()
-        .flat_map(|wire| wire.windows(2))
-        .map(|run| (run[0].x - run[1].x).abs() + (run[0].y - run[1].y).abs())
-        .sum();
+    let length: f64 = wires.iter().map(|wire| length(wire)).sum();
     (corners, (length * SCALE).round() as i64)
 }
 
 impl<'a> Mend<'a> {
+    /// To mend `wires`, as nudged, one for each of `pairs`.
     pub(super) fn new(
         router: &'a Router,
         pairs: &'a [(&'a PlacedPort, &'a PlacedPort)],
         nets: &'a [usize],
         gap: f64,
+        wires: &[Vec<Point>],
     ) -> Self {
+        let allowance = STRETCH_STEPS * router.clearance;
         Self {
             router,
             pairs,
             nets,
             gap,
+            longest: wires
+                .iter()
+                .map(|wire| MAX_STRETCH * length(wire) + allowance)
+                .collect(),
             reroutes: Cell::new(0),
         }
     }
 
     /// `wires`, nudged from `raws`, with every pair parted that a reroute
-    /// can part.
+    /// can part without a long way round.
     pub(super) fn run(&self, raws: Vec<RawRoute>, wires: Vec<Vec<Point>>) -> Routed {
         let shared = self.shared(&wires);
         let mut drawing = Drawing {
@@ -218,7 +242,8 @@ impl<'a> Mend<'a> {
     }
 
     /// Nudge `trials`, plainest first, until one parts `pair` and leaves
-    /// less on one line than there was.
+    /// less on one line than there was. One that draws any wire too long is
+    /// passed over, and the next may still do.
     fn weigh(
         &self,
         graph: &Graph,
@@ -239,6 +264,9 @@ impl<'a> Mend<'a> {
         ranked.sort_by_key(|&(plainness, _)| plainness);
         for (_, raws) in ranked {
             let trial = self.drawn(graph, raws);
+            if self.stretches(&trial.wires) {
+                continue;
+            }
             let parts = !trial.shared.pairs.contains(&pair);
             if trial.shared.cost() < found.before {
                 if parts {
@@ -311,7 +339,14 @@ impl<'a> Mend<'a> {
         followed.chain(aside).collect()
     }
 
-    /// `raws` with the wire `moved` routed again, off `shunned`.
+    /// Whether any of `wires` is drawn longer than it may be.
+    fn stretches(&self, wires: &[Vec<Point>]) -> bool {
+        let mut limits = wires.iter().zip(&self.longest);
+        limits.any(|(wire, &longest)| length(wire) > longest + EPS)
+    }
+
+    /// `raws` with the wire `moved` routed again, off `shunned`, and no
+    /// farther out than its length allows.
     fn rerouted(
         &self,
         graph: &Graph,
@@ -329,7 +364,10 @@ impl<'a> Mend<'a> {
         for wire in shunned {
             tolls.shun(&graph.ovg, wire);
         }
-        let search = self.router.search(&graph.ovg, &tolls, self.pairs[moved])?;
+        let search = Search {
+            longest: Some(self.longest[moved]),
+            ..self.router.search(&graph.ovg, &tolls, self.pairs[moved])?
+        };
         let nodes = search.run()?;
         let mut raws = raws.to_vec();
         raws[moved].nodes = nodes;
@@ -487,20 +525,30 @@ mod tests {
     /// Wires between a box ending at x = 0 and one starting `gap` steps
     /// right of it, in reverse order on rows a port pitch apart.
     fn reversed(gap: f64, wires: u8) -> (Router, Vec<(PlacedPort, PlacedPort)>) {
+        reversed_and_lowered(gap, wires, 0.0)
+    }
+
+    /// The same with the right-hand box `drop` steps lower.
+    fn reversed_and_lowered(
+        gap: f64,
+        wires: u8,
+        drop: f64,
+    ) -> (Router, Vec<(PlacedPort, PlacedPort)>) {
+        let drop = drop * STEP;
         let far = gap * STEP;
         let row = |i: u8| 2.0 * STEP * f64::from(i);
         let ports: Vec<_> = (0..wires)
             .map(|i| {
                 (
                     port(Side::East, 0.0, row(i)),
-                    port(Side::West, far, row(wires - 1 - i)),
+                    port(Side::West, far, drop + row(wires - 1 - i)),
                 )
             })
             .collect();
         let height = row(wires - 1) + 6.0 * STEP;
         let obstacles = vec![
             Rect::new(-100.0, -3.0 * STEP, 100.0 + STEP, height),
-            Rect::new(far - STEP, -3.0 * STEP, 100.0 + STEP, height),
+            Rect::new(far - STEP, drop - 3.0 * STEP, 100.0 + STEP, height),
         ];
         let extra: Vec<Point> = ports
             .iter()
@@ -514,6 +562,41 @@ mod tests {
             STEP,
         );
         (router, ports)
+    }
+
+    /// The routes of `pairs`, each found by itself, on the router's graph.
+    fn alone(router: &Router, pairs: &[(&PlacedPort, &PlacedPort)]) -> Vec<RawRoute> {
+        let Graph { ovg, tolls } = &router.graph;
+        pairs
+            .iter()
+            .map(|&ends| {
+                let search = router.search(ovg, tolls, ends).expect("stubs");
+                RawRoute {
+                    a: ends.0.pos,
+                    b: ends.1.pos,
+                    nodes: search.run().expect("a route"),
+                }
+            })
+            .collect()
+    }
+
+    /// A wire's length in grid steps, before mending and after.
+    type Lengths = (f64, f64);
+
+    /// What mending makes of each wire, and the pairs left on one line.
+    fn mended(
+        router: &Router,
+        ports: &[(PlacedPort, PlacedPort)],
+    ) -> (Vec<Lengths>, Vec<(usize, usize)>) {
+        let pairs: Vec<_> = ports.iter().map(|(a, b)| (a, b)).collect();
+        let nets: Vec<usize> = (0..pairs.len()).collect();
+        let raws = alone(router, &pairs);
+        let gap = 2.0 * STEP;
+        let before = router.nudged(&router.graph.ovg, &raws, gap);
+        let routed = Mend::new(router, &pairs, &nets, gap, &before).run(raws, before.clone());
+        let steps = |wire: &Vec<Point>| length(wire) / STEP;
+        let lengths = before.iter().map(steps).zip(routed.wires.iter().map(steps));
+        (lengths.collect(), routed.shared)
     }
 
     /// Two such wires, of `nets`, routed.
@@ -563,21 +646,10 @@ mod tests {
         let (router, ports) = reversed(4.0, 16);
         let pairs: Vec<_> = ports.iter().map(|(a, b)| (a, b)).collect();
         let nets: Vec<usize> = (0..pairs.len()).collect();
-        let raws: Vec<RawRoute> = pairs
-            .iter()
-            .map(|&ends| {
-                let Graph { ovg, tolls } = &router.graph;
-                let search = router.search(ovg, tolls, ends).expect("stubs");
-                RawRoute {
-                    a: ends.0.pos,
-                    b: ends.1.pos,
-                    nodes: search.run().expect("a route"),
-                }
-            })
-            .collect();
+        let raws = alone(&router, &pairs);
         let gap = 2.0 * STEP;
         let wires = router.nudged(&router.graph.ovg, &raws, gap);
-        let mend = Mend::new(&router, &pairs, &nets, gap);
+        let mend = Mend::new(&router, &pairs, &nets, gap, &wires);
         let before = mend.shared(&wires).pairs.len();
         let left = mend.run(raws, wires).shared.len();
         assert_eq!(mend.reroutes.get(), MAX_REROUTES);
@@ -587,6 +659,51 @@ mod tests {
     #[test]
     fn crossed_wires_with_no_room_to_part_are_named() {
         assert_eq!(swapped(2.0, [0, 1]).shared, [(0, 1)]);
+    }
+
+    /// One of the two could be led round a box, many times as long, where
+    /// one step more between the boxes parts them inside the gap.
+    #[test]
+    fn a_wire_is_not_led_round_a_box_to_part_it_from_another() {
+        let (router, ports) = reversed(3.0, 2);
+        let (lengths, shared) = mended(&router, &ports);
+        assert_eq!(shared, [(0, 1)]);
+        // A jog that leaves less of them on one line is still taken.
+        assert_eq!(lengths, [(5.0, 7.0), (5.0, 5.0)]);
+        let (router, ports) = reversed(4.0, 2);
+        assert_eq!(
+            mended(&router, &ports),
+            (vec![(6.0, 6.0), (6.0, 6.0)], vec![])
+        );
+    }
+
+    /// The plainest ways to part some of these lead round a box, farther
+    /// than a wire may go; ways with more bends stay in the gap.
+    #[test]
+    fn a_short_way_with_more_bends_is_found_where_the_plainest_is_too_long() {
+        let (router, ports) = reversed_and_lowered(7.0, 8, 6.0);
+        let (lengths, shared) = mended(&router, &ports);
+        assert!(shared.is_empty(), "{shared:?}");
+        for (before, after) in lengths {
+            assert!(after <= before + 2.0 + EPS, "{before} to {after}");
+        }
+    }
+
+    #[test]
+    fn mends_that_follow_each_other_never_stretch_a_wire_past_the_limit() {
+        for wires in 2..=8 {
+            for gap in [2.0, 3.0, 5.0, 8.0, 12.0] {
+                for drop in [0.0, 1.0, 4.0] {
+                    let (router, ports) = reversed_and_lowered(gap, wires, drop);
+                    for (before, after) in mended(&router, &ports).0 {
+                        assert!(
+                            after <= MAX_STRETCH * before + STRETCH_STEPS + EPS,
+                            "{wires} wires, {gap} apart, {drop} lower: {before} to {after}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

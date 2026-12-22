@@ -220,6 +220,7 @@ impl Router {
                 stub: ovg.node_at(b.stub(self.clearance))?,
                 dir: out_dir(b).opposite(),
             },
+            longest: None,
         })
     }
 
@@ -283,7 +284,7 @@ impl Router {
             }
         }
         let wires = self.nudged(ovg, &raws, gap);
-        Ok(mend::Mend::new(self, pairs, nets, gap).run(raws, wires))
+        Ok(mend::Mend::new(self, pairs, nets, gap, &wires).run(raws, wires))
     }
 
     /// `raws`, routed on `ovg`, nudged apart.
