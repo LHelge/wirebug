@@ -54,9 +54,12 @@ pub(super) const PIN_INSET: f64 = 6.0;
 /// next port's stub: half the 4-unit `wire-casing` stroke, plus one.
 pub(super) const PIN_NEIGHBOUR_GAP: f64 = 3.0;
 /// How far a pin annotation turned along a north or south stub sits beside
-/// it, centre of the text to the stub — the band a level west or east
-/// annotation keeps above its stub.
+/// it, centre of the text to the stub, where the ports leave no room for
+/// more — the band a level west or east annotation keeps above its stub.
 pub(super) const PIN_ACROSS: f64 = 8.0;
+/// The same with room to spare: far enough off that a `wire-code` on the
+/// stub has a lane of its own beside the text.
+pub(super) const PIN_ACROSS_CLEAR: f64 = draw::CODE_HALF_HEIGHT + 5.0;
 /// Estimated advance of one character of the 10px pin font.
 pub(super) const PIN_CHAR_WIDTH: f64 = 6.0;
 /// The room between a north pin annotation moved past the component title

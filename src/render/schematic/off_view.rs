@@ -23,7 +23,7 @@
 use std::fmt;
 
 use super::PORT_RADIUS;
-use super::draw::{CODE_HALF_HEIGHT, CodeAnchor};
+use super::draw::{CAPITALS_HALF_HEIGHT, CODE_HALF_HEIGHT, CodeAnchor};
 use super::layout::{Connection, Grid, PlacedComponent, PlacedPort, PlacedText, Placement};
 use crate::dsl::ir::{InstanceName, PortName, TypeName, WireColor, WireEnd};
 use crate::render::Canvas;
@@ -45,9 +45,12 @@ const HALO: f64 = 1.5;
 const GAP: f64 = 3.0;
 /// How far off the stub's line a text beside it is centred, nearest
 /// first: clear of a wire running on along the line (its casing and the
-/// text's halo), then also clear of that wire's code.
-const BESIDE: [f64; 2] = [
+/// text's halo), then also clear of that wire's code: of an IEC 60757
+/// code, which leaves room for a neighbour's pin annotation at the default
+/// grid's pitch, then of any.
+const BESIDE: [f64; 3] = [
     CASING_HALF + HALO + FONT_SIZE / 2.0,
+    CAPITALS_HALF_HEIGHT + FONT_SIZE / 2.0,
     CODE_HALF_HEIGHT + 1.0 + FONT_SIZE / 2.0,
 ];
 /// How far a leader runs along the lane, before the gap to its text.

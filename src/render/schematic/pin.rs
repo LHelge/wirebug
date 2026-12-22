@@ -4,7 +4,9 @@
 //! qualified with the port's connector designator: `hv:1`.
 
 use super::draw::LabelPlacement;
-use super::{PIN_ACROSS, PIN_CHAR_WIDTH, PIN_INSET, PIN_NEIGHBOUR_GAP, PIN_TITLE_GAP};
+use super::{
+    PIN_ACROSS, PIN_ACROSS_CLEAR, PIN_CHAR_WIDTH, PIN_INSET, PIN_NEIGHBOUR_GAP, PIN_TITLE_GAP,
+};
 use crate::dsl::ir::{Instance, Pin, Port};
 use crate::render::geometry::{Bounds, Point, Side};
 use crate::render::text::Font;
@@ -41,15 +43,25 @@ pub(super) struct PinAnnotation {
     /// How much farther out along a north stub than usual the text sits,
     /// to clear the component title ([`Self::clear_title`]); 0 elsewhere.
     lift: f64,
+    /// How far off its stub a turned text's centre line lies.
+    across: f64,
 }
 
 impl PinAnnotation {
-    /// `text` read the way `orientation` says, in its usual place.
-    pub(super) fn new(text: String, orientation: PinOrientation) -> Self {
+    /// `text` read the way `orientation` says, in its usual place, on a
+    /// side whose ports sit `spacing` apart.
+    ///
+    /// A turned text stands off its stub as far as leaves a wire's code a
+    /// lane beside it (`PIN_ACROSS_CLEAR`), so on a short wire annotated at
+    /// both ends, one text either side, the code sits between the two. It
+    /// stays within half the spacing, which it shares with the text of a
+    /// port facing its neighbour, and never closer than `PIN_ACROSS`.
+    pub(super) fn new(text: String, orientation: PinOrientation, spacing: f64) -> Self {
         Self {
             text,
             orientation,
             lift: 0.0,
+            across: (spacing / 2.0 - FONT_SIZE / 2.0).clamp(PIN_ACROSS, PIN_ACROSS_CLEAR),
         }
     }
 
@@ -147,10 +159,10 @@ impl PinAnnotation {
                 level(pos.x + PIN_INSET, pos.y + 13.0, "start")
             }
             (PinOrientation::Vertical, Side::North) => {
-                turned(pos.x + PIN_ACROSS, pos.y - PIN_INSET - self.lift, 90.0)
+                turned(pos.x + self.across, pos.y - PIN_INSET - self.lift, 90.0)
             }
             (PinOrientation::Vertical, Side::South) => {
-                turned(pos.x - PIN_ACROSS, pos.y + PIN_INSET, -90.0)
+                turned(pos.x - self.across, pos.y + PIN_INSET, -90.0)
             }
         }
     }
@@ -307,7 +319,7 @@ component sys {
     }
 
     fn annotation(text: &str, orientation: PinOrientation) -> PinAnnotation {
-        PinAnnotation::new(text.to_string(), orientation)
+        PinAnnotation::new(text.to_string(), orientation, MIN_PORT_PITCH)
     }
 
     /// The extent's span across the stub of a port at the origin: y for a
@@ -432,5 +444,25 @@ component sys {
         assert_eq!(west.origin.x + west.width, -PIN_INSET);
         let east = text.extent(Side::East, Point::ORIGIN);
         assert_eq!(east.origin.x, PIN_INSET);
+    }
+
+    #[test]
+    fn a_turned_annotation_leaves_a_code_its_lane_where_the_ports_have_room() {
+        // The centre line's distance from the stub, at the pitch of a grid
+        // of 7.5, 10, 15 and 20 and beside a lone port.
+        for (spacing, across) in [
+            (15.0, PIN_ACROSS),
+            (20.0, PIN_ACROSS),
+            (30.0, 10.0),
+            (40.0, PIN_ACROSS_CLEAR),
+            (f64::INFINITY, PIN_ACROSS_CLEAR),
+        ] {
+            for (side, sign) in [(Side::North, 1.0), (Side::South, -1.0)] {
+                let text =
+                    PinAnnotation::new("hv:1".to_string(), PinOrientation::Vertical, spacing);
+                let at = text.placement(side, Point::ORIGIN);
+                assert_eq!(at.x, sign * across, "{side:?} at {spacing}");
+            }
+        }
     }
 }
