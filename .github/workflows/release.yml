@@ -86,6 +86,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          # git-cliff builds the notes from the commits since the last tag.
+          fetch-depth: 0
 
       - name: Download all artifacts
         uses: actions/download-artifact@v8
