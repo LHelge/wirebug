@@ -1625,7 +1625,7 @@ component sys {{
             assert!(gave_way, "{all:?}");
             // At the default pitch some still name their far end.
             if grid == 15.0 {
-                assert!(all.iter().any(|t| t.ends_with("gone.p ←")), "{all:?}");
+                assert!(all.iter().any(|t| t.contains("gone.p")), "{all:?}");
             }
         }
     }

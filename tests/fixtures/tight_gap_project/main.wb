@@ -1,0 +1,27 @@
+// Two wires that swap places between facing boxes. With three grid steps
+// between the boxes they share a line and `check` warns; with four they part.
+
+component Vehicle {
+    left:  Pair;
+    right: Pair;
+
+    wire green  0.5 [left.tx, right.rx];
+    wire yellow 0.5 [left.rx, right.tx];
+
+    component Pair {
+        pub port tx "TX";
+        pub port rx "RX";
+    }
+}
+
+view schematic "Three Steps" {
+    grid: 20;
+    include left  at (0, 0) ports { east: tx, rx; }
+    include right at (11, 0) ports { west: tx, rx; }
+}
+
+view schematic "Four Steps" {
+    grid: 20;
+    include left  at (0, 0) ports { east: tx, rx; }
+    include right at (12, 0) ports { west: tx, rx; }
+}

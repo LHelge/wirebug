@@ -39,6 +39,10 @@ pub(super) struct Search<'a> {
     pub(super) tolls: &'a Tolls,
     pub(super) start: End,
     pub(super) goal: End,
+    /// Keep to nodes that a route no longer than this can pass. A route
+    /// found may still wind and be longer; but one that bends less by going
+    /// far out does not hide a shorter one.
+    pub(super) longest: Option<f64>,
 }
 
 impl Search<'_> {
@@ -87,6 +91,9 @@ impl Search<'_> {
                 continue;
             }
             self.each_successor(at, |next, step| {
+                if !self.in_reach(next.0) {
+                    return;
+                }
                 let cost = cost + step;
                 if cost < best[state(next)] {
                     best[state(next)] = cost;
@@ -98,6 +105,15 @@ impl Search<'_> {
             });
         }
         None
+    }
+
+    /// Whether a route within [`Self::longest`] can pass `id`.
+    fn in_reach(&self, id: usize) -> bool {
+        let at = self.pos(id);
+        self.longest.is_none_or(|longest| {
+            let through = len_scaled(self.start.at, at) + len_scaled(at, self.goal.at);
+            through <= (longest * SCALE).round() as i64
+        })
     }
 
     /// What the route through `nodes` costs from stub to stub, and how much
@@ -226,6 +242,7 @@ mod tests {
             tolls,
             start: end(start),
             goal: end(goal),
+            longest: None,
         }
         .run()
         .expect("route")

@@ -869,18 +869,30 @@ view schematic "V" {{
     fn a_crossover_between_facing_boxes_is_not_reported() {
         // One turn each would put the two wires on one port row for a
         // stretch; the router gives one of them two turns more, which takes
-        // four steps between the boxes. With three it leads one round a box.
-        for gap in [3, 4, 12] {
+        // four steps between the boxes.
+        for gap in [4, 5, 12] {
             assert!(summary(&crossover(gap)).is_empty(), "{gap} steps");
         }
     }
 
     #[test]
     fn a_crossover_with_no_room_to_part_its_wires_is_reported() {
-        assert_eq!(
-            summary(&crossover(2)),
-            [code("overlapping_wires", &["a", "b"])]
-        );
+        // With three steps one could go all the way round a box: too long a
+        // way to take in place of saying that a step more would do.
+        for gap in [2, 3] {
+            let src = crossover(gap);
+            assert_eq!(
+                summary(&src),
+                [code("overlapping_wires", &["a", "b"])],
+                "{gap} steps"
+            );
+            let (project, design) = load(&src);
+            let [problem] = layout_problems(&design, &project)
+                .try_into()
+                .expect("one problem");
+            let help = problem.help().expect("a help text").to_string();
+            assert!(help.contains("need four steps"), "{help}");
+        }
     }
 
     /// Two boxes on a grid of 20, `gap` steps apart, whose facing ports are

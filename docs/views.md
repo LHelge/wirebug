@@ -121,9 +121,12 @@ between boxes holds one wire, and each further wire that turns in it takes
 about two steps more: with less, two wires are drawn on one line, and when
 they belong to different nets `check` warns that they cannot be told apart
 (`overlapping_wires`). Wires that swap places across the gap take more
-again: two cross over inside a gap of four steps, and with less room, or
-with more wires, one may be led all the way round a box to keep it apart.
-So list the ports of facing sides in the same order where you can. A wire bends past the pin numbers beside a port
+again: two cross over inside a gap of four steps. To keep two wires apart,
+one may take a longer way, but never more than twice as long plus two grid
+steps; where only a longer way would do, such as all the way round a box in
+a gap of three steps, they stay on one line with the warning, and a step or
+two more between the boxes is usually the cure. Also list the ports of
+facing sides in the same order where you can. A wire bends past the pin numbers beside a port
 where that costs no further bend, so leave room below or above a box whose
 ports have long ones (`bms_signals:6`).
 

@@ -1690,8 +1690,8 @@ splice fewer than two conductors of its merged component end on
   line and labelled on an include each ends on. One wire turning on the
   other's line counts too, since it reads as a joint. Two wires that cross
   over between facing boxes are parted inside a gap of four steps; with
-  less, or more wires, one may be led round a box instead, and what no
-  reroute parts is reported.
+  less, or more wires, one may take a longer way, up to a limit (see
+  Connector routing), and what no reroute within it parts is reported.
   Last, the canvas: each
   renderer's `layout` also reports `ViewLayout.canvas`, the viewBox of the
   view's standalone SVG (titled and stamped, the largest of the output
@@ -2115,7 +2115,25 @@ routes first, and the first that parts the pair and leaves strictly less on
 one line is taken. A trial that parts the pair but lands on a third wire is
 followed up by moving that one aside. Where nothing parts the pair, the
 trial that leaves the least is taken, if less than before. A pair no trial
-helped gets another go once others have moved. At most `MAX_REROUTES` wires
+helped gets another go once others have moved.
+
+No mend may draw a wire longer than twice what it was before any mending,
+plus two grid steps (`MAX_STRETCH`, `STRETCH_STEPS`): a trial that does, for
+the wire moved or any other nudging moves with it, is passed over, and the
+next may still do. The limit is measured from the first drawing, not from
+the one before, so mends that follow each other cannot add up past it. It
+divides the two kinds of way there are. Over some 4000 generated layouts,
+every mend that stayed in the gaps was within it, nearly all within twice
+the length (the two steps are for wires of five or six), and two thirds of
+the ways round a box were beyond it, all of those of a wire under ten
+steps, which a step or two more between the boxes makes needless. The
+search for a mend is bounded too (`Search::longest`): it leaves out every
+node that a route within the limit cannot pass, since it weighs bends before
+length and would else offer the long way round with fewer bends where a
+short one with more bends parts the pair. So a tight gap keeps its overlap
+and its warning.
+
+At most `MAX_REROUTES` wires
 are routed again per view: `check` runs this on every edit in an editor,
 and a view crowded past mending must not hold it up. So a drawing with
 nothing to part is the one nudging gave, and one that has is a few bends
