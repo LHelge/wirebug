@@ -1,10 +1,10 @@
 ---
-id: 6af
+id: dag.u6
 title: Revisit port re-export aliases now that the BOM counts boundary wires
 status: open
 priority: P2
 created: "2026-11-21T11:25:48.469161270Z"
-updated: "2026-11-21T11:25:48.469161270Z"
+updated: "2026-12-22T15:51:52.647542865Z"
 tags:
   - dsl
   - export

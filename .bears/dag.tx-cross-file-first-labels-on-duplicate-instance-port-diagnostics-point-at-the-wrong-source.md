@@ -1,10 +1,10 @@
 ---
-id: fs8
+id: dag.tx
 title: Cross-file `first` labels on duplicate instance/port diagnostics point at the wrong source
 status: open
 priority: P2
 created: "2026-11-20T22:23:37.148540325Z"
-updated: "2026-11-20T22:23:37.148540325Z"
+updated: "2026-12-22T15:51:52.613002365Z"
 tags:
   - check
   - lsp
