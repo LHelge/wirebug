@@ -38,6 +38,44 @@ to the build. When the joint is a physical part of the harness, declare it
 as a [splice](#splices) instead. Two separate wires may end on one port: a
 double crimp.
 
+### Wires through a component
+
+A component offers an inner port outside by wiring it to a `pub` port of
+its own:
+
+```wb
+component Cells {
+    connector x1 "Cells 1p" { pub port pos "+" pin 1; }
+}
+
+component Battery {
+    pub port hv_pos "HV+";
+    cells: Cells;
+    wire orange 50 [hv_pos, cells.pos];
+}
+
+component Fuse {
+    connector x1 "Fuse 1p" { pub port in "IN" pin 1; }
+}
+
+component Vehicle {
+    battery: Battery;
+    fuse:    Fuse;
+    wire orange 50 "HV+" [battery.hv_pos, fuse.in] { length: 2m; }
+}
+```
+
+`hv_pos` is on no connector, so nothing is terminated there: the two wires
+are one conductor, 2 m from `cells.pos` to `fuse.in`, and the wire list, the
+pin tables and the bill of materials list it once. Its color, gauge, label
+and properties are those of the outermost wire, here the vehicle's; so give
+the length there, for the whole conductor. A wire inside that declares
+something else is not an error, but the wire list shows the difference.
+
+The two are joined only when one wire ends on the port on each side, and the
+inner one is not in a cable. A port in a `connector` ends the conductor on
+its pin instead.
+
 ### Wire properties
 
 A wire may end in a body of `key: value;` lines in place of its `;`:

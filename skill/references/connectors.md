@@ -29,7 +29,7 @@ component BatteryPack {
 - `<name>: <Type> ["<label>"];` places an instance. The type is defined in this file, `use`d, or nested in the enclosing component (`undefined_type`). The label (default: the name) shows in drawings. Names unique per component (`duplicate_instance`).
 - `[pub] port <name> "<label>" [pin N | pins [N, …]];` — the name is for wires and views, the label for drawings. Port names are unique across the component, connectors included (`duplicate_port`). Only `pub` ports are reachable from outside as `inst.port` (`private_port`); the component's own wires reach its ports by bare name.
 - Visibility does not pass through levels: expose an inner port by wiring a `pub` port through (`hv_pos` above).
-- Part data: `part`, `manufacturer`, `description`, `rating`, as `key: "string";` lines anywhere among the members. Each optional and set once (`duplicate_cable_property`), always a string (`cable_property_type`), no other key (`unknown_cable_property`). It belongs to the type; the bill of materials lists it, no view draws it. Put part numbers here, not in labels or comments. A type after the colon makes an instance: `part: Fuse;` places a `Fuse` named `part`.
+- Part data: `part`, `manufacturer`, `description`, `rating`, as `key: "string";` lines anywhere among the members. Each optional and set once (`duplicate_cable_property`), always a string (`cable_property_type`), no other key (`unknown_cable_property`). It belongs to the type; the bill of materials lists it, and what is inside the component too (a unit bought complete cannot be marked), no view draws it. Put part numbers here, not in labels or comments. A type after the colon makes an instance: `part: Fuse;` places a `Fuse` named `part`.
 
 ## Connectors
 

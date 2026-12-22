@@ -59,7 +59,9 @@ by its bare name.
 Visibility does not pass through levels. A port of a nested instance is
 not a port of the component holding it; to offer it outside, declare a
 `pub` port and wire it through, as `BatteryPack` does above with
-`hv_pos`.
+`hv_pos`. Such a wire continues the one the enclosing component connects to
+the port, and the exported tables list the two as
+[one conductor](wires-and-cables.md#wires-through-a-component).
 
 ### Pins
 
@@ -131,6 +133,10 @@ across the parts of a component split with
 (`cable_property_type`). Any other key is `unknown_cable_property`. The data
 belongs to the type, so every placement carries it; the bill of materials
 lists it.
+
+A part number does not say that a component is bought complete: the bill of
+materials lists what is inside it as well. Leave the inside of a unit that
+arrives built out of its component, or discount it when ordering.
 
 What follows the colon tells part data from an instance: a string (or a
 number) makes a part-data line, a type name an instance. `part: Fuse;`
