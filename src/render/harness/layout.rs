@@ -235,9 +235,9 @@ pub(super) struct Lane {
 
 /// Height of a wire annotation's 9px text above its baseline, its white
 /// halo included.
-const LABEL_ASCENT: f64 = 9.0;
+pub(super) const LABEL_ASCENT: f64 = 9.0;
 /// Depth of a wire annotation's text (and halo) below its baseline.
-const LABEL_DESCENT: f64 = 2.0;
+pub(super) const LABEL_DESCENT: f64 = 2.0;
 /// Half a harness wire's stroke, its black casing included: how near a
 /// wire's centre line may come to a box before the stroke touches it.
 pub(super) const WIRE_HALF_WIDTH: f64 = 2.0;

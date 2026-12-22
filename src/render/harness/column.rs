@@ -9,7 +9,7 @@
 //! to a lane that crosses some.
 
 use super::bezier::{Cubic, FLEX, flex};
-use super::layout::WIRE_HALF_WIDTH;
+use super::layout::{LABEL_ASCENT, LABEL_DESCENT, WIRE_HALF_WIDTH};
 use super::{COLUMN_BEND, COLUMN_LEAD, COLUMN_PITCH, HEADER_HEIGHT};
 use crate::render::geometry::{Bounds, Point, Side};
 
@@ -107,8 +107,8 @@ pub(super) struct ColumnRouter {
     boxes: Vec<Bounds>,
     /// The vertical stretches handed out: x, top and bottom.
     lanes: Vec<(f64, f64, f64)>,
-    /// The heights handed out between two boxes.
-    crossings: Vec<f64>,
+    /// The level stretches handed out between two lanes: y, left and right.
+    crossings: Vec<(f64, f64, f64)>,
 }
 
 impl ColumnRouter {
@@ -139,7 +139,12 @@ impl ColumnRouter {
             self.through_lane(from, to, x)
         } else {
             let lanes = [&from, &to].map(|end| self.outer_lane(&from, &to, end.side));
-            self.across(from, to, lanes, (from.at.y + to.at.y) / 2.0)
+            let middle = (from.at.y + to.at.y) / 2.0;
+            let y = self
+                .heights_about(middle, TIGHT_PITCH)
+                .find(|&y| self.crossing_free(y, lanes, TIGHT_PITCH))
+                .unwrap_or(middle);
+            self.across(from, to, lanes, y)
         }
     }
 
@@ -181,7 +186,7 @@ impl ColumnRouter {
         for (end, x) in [(from, from_x), (to, to_x)] {
             self.lanes.push((x, end.at.y.min(y), end.at.y.max(y)));
         }
-        self.crossings.push(y);
+        self.crossings.push((y, from_x.min(to_x), from_x.max(to_x)));
         Detour {
             corners: vec![
                 from.at,
@@ -247,11 +252,6 @@ impl ColumnRouter {
         top: f64,
         bottom: f64,
     ) -> Option<f64> {
-        let free = |x: f64, pitch: f64| {
-            self.lanes.iter().all(|&(lane, lane_top, lane_bottom)| {
-                (lane - x).abs() >= pitch - EPS || lane_top > bottom || top > lane_bottom
-            })
-        };
         [(COLUMN_LEAD, COLUMN_PITCH), (TIGHT_PITCH, TIGHT_PITCH)]
             .into_iter()
             .find_map(|(lead, pitch)| {
@@ -260,12 +260,37 @@ impl ColumnRouter {
                     .map(|k| edge + lead + pitch * k as f64)
                     .take_while(|x| *x <= near - TIGHT_PITCH + EPS)
                     .map(|x| outward * x)
-                    .find(|&x| free(x, pitch))
+                    .find(|&x| self.lane_free(x, top, bottom, pitch))
             })
     }
 
+    /// Whether a lane at `x` from `top` to `bottom` keeps `pitch` from
+    /// every lane taken beside it.
+    fn lane_free(&self, x: f64, top: f64, bottom: f64, pitch: f64) -> bool {
+        self.lanes.iter().all(|&(lane, lane_top, lane_bottom)| {
+            (lane - x).abs() >= pitch - EPS || lane_top > bottom || top > lane_bottom
+        })
+    }
+
+    /// Whether a crossing at height `y` between two lanes keeps `pitch`
+    /// from every crossing taken above or below it.
+    fn crossing_free(&self, y: f64, [a, b]: [f64; 2], pitch: f64) -> bool {
+        self.crossings.iter().all(|&(taken, left, right)| {
+            (taken - y).abs() >= pitch - EPS || left > a.max(b) || a.min(b) > right
+        })
+    }
+
+    /// Heights to try for a crossing, `pitch` apart, from `middle` outward:
+    /// enough of them that the crossings taken cannot rule out all.
+    fn heights_about(&self, middle: f64, pitch: f64) -> impl Iterator<Item = f64> + use<> {
+        (0..=2 * self.crossings.len())
+            .map(move |k| pitch * k as f64)
+            .flat_map(move |offset| [middle + offset, middle - offset])
+    }
+
     /// A lane for each end and a height to cross between them at, the
-    /// uppermost gap that has room: `(from's x, y, to's x)`.
+    /// uppermost gap that has room at the usual distance from other
+    /// crossings, or else packed tight: `(from's x, y, to's x)`.
     fn free_crossing(&self, from: &DetourEnd, to: &DetourEnd) -> Option<(f64, f64, f64)> {
         let (top, bottom) = (from.at.y.min(to.at.y), from.at.y.max(to.at.y));
         let mut edges: Vec<f64> = self
@@ -275,25 +300,25 @@ impl ColumnRouter {
             .filter(|&y| y > top && y < bottom)
             .collect();
         edges.sort_by(f64::total_cmp);
-        let heights = edges.windows(2).flat_map(|gap| {
-            let (above, below) = (gap[0], gap[1]);
-            let middle = (above + below) / 2.0;
-            (0..=self.crossings.len())
-                .map(|k| COLUMN_PITCH * k as f64)
-                .flat_map(move |offset| [middle + offset, middle - offset])
-                .filter(move |y| y - above >= TIGHT_PITCH && below - y >= TIGHT_PITCH)
-        });
-        heights
-            .filter(|y| {
-                self.crossings
-                    .iter()
-                    .all(|taken| (taken - y).abs() >= COLUMN_PITCH - EPS)
-            })
-            .find_map(|y| {
-                let from_x = self.free_lane(&[*from], from.at.y, y)?;
-                let to_x = self.free_lane(&[*to], y, to.at.y)?;
-                self.level_clear(y, from_x, to_x, None)
-                    .then_some((from_x, y, to_x))
+        // Between the two, just far enough apart to read each annotation.
+        let label_pitch = LABEL_ASCENT + LABEL_DESCENT;
+        [COLUMN_PITCH, label_pitch, TIGHT_PITCH]
+            .into_iter()
+            .find_map(|pitch| {
+                edges
+                    .windows(2)
+                    .flat_map(|gap| {
+                        let (above, below) = (gap[0], gap[1]);
+                        self.heights_about((above + below) / 2.0, pitch)
+                            .filter(move |y| y - above >= TIGHT_PITCH && below - y >= TIGHT_PITCH)
+                    })
+                    .find_map(|y| {
+                        let from_x = self.free_lane(&[*from], from.at.y, y)?;
+                        let to_x = self.free_lane(&[*to], y, to.at.y)?;
+                        (self.crossing_free(y, [from_x, to_x], pitch)
+                            && self.level_clear(y, from_x, to_x, None))
+                        .then_some((from_x, y, to_x))
+                    })
             })
     }
 
@@ -312,13 +337,20 @@ impl ColumnRouter {
             })
     }
 
-    /// The x beside both ends' own boxes on `side`, whatever is there.
+    /// The nearest x beside both ends' own boxes on `side` that no other
+    /// lane has taken, whatever boxes are there.
     fn outer_lane(&self, from: &DetourEnd, to: &DetourEnd, side: Side) -> f64 {
         let (a, b) = (&from.bounds, &to.bounds);
-        match side {
-            Side::West => a.origin.x.min(b.origin.x) - COLUMN_LEAD,
-            _ => a.right().max(b.right()) + COLUMN_LEAD,
-        }
+        let edge = match side {
+            Side::West => a.origin.x.min(b.origin.x),
+            _ => a.right().max(b.right()),
+        };
+        let (top, bottom) = (from.at.y.min(to.at.y), from.at.y.max(to.at.y));
+        let nearest = edge + outward(side) * COLUMN_LEAD;
+        (0..=2 * self.lanes.len())
+            .map(|k| nearest + outward(side) * COLUMN_PITCH * k as f64)
+            .find(|&x| self.lane_free(x, top, bottom, COLUMN_PITCH))
+            .unwrap_or(nearest)
     }
 }
 
@@ -425,6 +457,59 @@ mod tests {
             heights.push(y);
         }
         assert_ne!(heights[0], heights[1], "a height each");
+    }
+
+    /// A gap too low for the usual distance between crossings still takes
+    /// several, packed closer, before any runs behind a table.
+    #[test]
+    fn crossings_in_a_low_gap_stay_apart_and_inside_it() {
+        let a = bounds(0.0, 0.0, 100.0, 80.0);
+        let b = bounds(0.0, 114.0, 100.0, 80.0);
+        let mut router = ColumnRouter::new(vec![a, b]);
+        let mut heights: Vec<f64> = [45.0, 55.0, 65.0]
+            .map(|down| {
+                let detour = router.route(end(a, Side::West, down), end(b, Side::East, down));
+                assert_clears(&detour, &[a, b]);
+                match detour.run {
+                    Run::Crossing { y, .. } => y,
+                    run => panic!("a crossing: {run:?}"),
+                }
+            })
+            .to_vec();
+        heights.sort_by(f64::total_cmp);
+        assert!(a.bottom() < heights[0] && heights[2] < b.origin.y);
+        for pair in heights.windows(2) {
+            assert!(pair[1] - pair[0] >= TIGHT_PITCH - EPS, "{heights:?}");
+        }
+    }
+
+    /// Where the boxes leave no way at all, wires still do not lie on top
+    /// of each other.
+    #[test]
+    fn detours_with_no_clear_way_keep_apart() {
+        // Stacked with no gap between them.
+        let a = bounds(0.0, 0.0, 100.0, 80.0);
+        let b = bounds(0.0, 80.0, 100.0, 80.0);
+        let mut router = ColumnRouter::new(vec![a, b]);
+        for down in [45.0, 55.0] {
+            let _ = router.route(end(a, Side::West, down), end(b, Side::East, down));
+        }
+        let [(first, ..), (second, ..)] = router.crossings[..] else {
+            panic!("two crossings");
+        };
+        assert!((first - second).abs() >= TIGHT_PITCH - EPS);
+        for side in [-1.0, 1.0] {
+            let lanes: Vec<f64> = router
+                .lanes
+                .iter()
+                .map(|lane| lane.0)
+                .filter(|x| (x - 50.0) * side > 0.0)
+                .collect();
+            assert!(
+                (lanes[0] - lanes[1]).abs() >= COLUMN_PITCH - EPS,
+                "{lanes:?}"
+            );
+        }
     }
 
     /// A table beside an end, level with its pin, is not run behind: the
