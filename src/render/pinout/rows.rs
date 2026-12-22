@@ -6,7 +6,10 @@
 use std::fmt;
 
 use crate::dsl::ir::{Instance, Pin, Port, Screened, WireColor};
-use crate::export::{CavityDrain, CavityEntry, Contact, FarEnd, FarSplice, PinTable, PortEnd};
+use crate::export::{
+    CavityDrain, CavityEntry, Contact, DeclaredValue, Difference, FarEnd, FarSplice, PinTable,
+    PortEnd,
+};
 
 use crate::render::text::{FittedLabel, Font};
 
@@ -100,9 +103,12 @@ impl fmt::Display for Note {
 /// One thing crimped into a cavity: a conductor, with its colour, gauge
 /// and far end, or a screen's drain, which has neither colour nor gauge.
 pub(super) enum Entry<'d> {
+    /// The colour and gauge are the wire list's: the outermost wire's, when
+    /// several are joined into the conductor.
     Conductor {
         color: &'d WireColor,
         gauge: f64,
+        otherwise: Vec<Otherwise<'d>>,
         far: FarText,
     },
     Drain {
@@ -118,6 +124,7 @@ impl<'d> Entry<'d> {
                 Self::Conductor {
                     color: &wire.color,
                     gauge: wire.gauge,
+                    otherwise: Otherwise::all(&conductor.differences),
                     far: FarText::of_conductor(&conductor.far),
                 }
             }
@@ -128,10 +135,22 @@ impl<'d> Entry<'d> {
     }
 
     /// The gauge as the table prints it, as the harness annotates a wire
-    /// (`0.5mm²`); a drain has none.
+    /// (`0.5mm²`), and beside it the colour and gauge a component the
+    /// conductor passes declares otherwise (`1mm² (OG 4mm² in Box)`), so the
+    /// sheet does not contradict that component's drawings unexplained. The
+    /// column fits it whole, where the far end's is cut. A drain has none.
     pub(super) fn gauge(&self) -> Option<String> {
         match self {
-            Self::Conductor { gauge, .. } => Some(format!("{gauge}mm²")),
+            Self::Conductor {
+                gauge, otherwise, ..
+            } => {
+                let mut notes: Vec<String> = otherwise.iter().map(Otherwise::to_string).collect();
+                notes.dedup();
+                Some(match &notes[..] {
+                    [] => format!("{gauge}mm²"),
+                    notes => format!("{gauge}mm² ({})", notes.join(", ")),
+                })
+            }
             Self::Drain { .. } => None,
         }
     }
@@ -140,6 +159,63 @@ impl<'d> Entry<'d> {
         match self {
             Self::Conductor { far, .. } | Self::Drain { far } => far,
         }
+    }
+}
+
+/// The colour or gauge, or both, that a wire joined into a conductor
+/// declares and the entry does not show, and the component declaring it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Otherwise<'d> {
+    owner: &'d Instance,
+    color: Option<&'d WireColor>,
+    gauge: Option<f64>,
+}
+
+impl<'d> Otherwise<'d> {
+    /// One per wire of `differences` with another colour or gauge: a
+    /// wire's colour comes before its gauge there.
+    fn all(differences: &[Difference<'d>]) -> Vec<Self> {
+        let mut all: Vec<Self> = Vec::new();
+        for difference in differences {
+            let owner = difference.owner;
+            match difference.value {
+                DeclaredValue::Color(color) => all.push(Self {
+                    owner,
+                    color: Some(color),
+                    gauge: None,
+                }),
+                DeclaredValue::Gauge(gauge) => match all.last_mut() {
+                    Some(last) if last.owner.path == owner.path && last.gauge.is_none() => {
+                        last.gauge = Some(gauge);
+                    }
+                    _ => all.push(Self {
+                        owner,
+                        color: None,
+                        gauge: Some(gauge),
+                    }),
+                },
+                DeclaredValue::Label(_)
+                | DeclaredValue::Type(_)
+                | DeclaredValue::Part(_)
+                | DeclaredValue::Length(_)
+                | DeclaredValue::RailLength(_) => {}
+            }
+        }
+        all
+    }
+}
+
+/// `OG 4mm² in Box`: what differs, and the component's type, as a far end
+/// that leaves a component names it.
+impl fmt::Display for Otherwise<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(color) = self.color {
+            write!(f, "{} ", color.code())?;
+        }
+        if let Some(gauge) = self.gauge {
+            write!(f, "{gauge}mm² ")?;
+        }
+        write!(f, "in {}", self.owner.type_name)
     }
 }
 

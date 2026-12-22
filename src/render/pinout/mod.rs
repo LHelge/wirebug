@@ -1726,7 +1726,9 @@ component m {
                     .entries
                     .iter()
                     .map(|entry| match entry {
-                        Entry::Conductor { color, gauge, far } => {
+                        Entry::Conductor {
+                            color, gauge, far, ..
+                        } => {
                             format!("{} · {gauge} · {}", color.code(), far.full())
                         }
                         Entry::Drain { far } => format!("drain · {}", far.full()),
@@ -1892,6 +1894,36 @@ component m {
             listing(&table),
             [(Some(1), vec!["RD · 1 · → top.ecu.p3 (x1:3)".to_string()])]
         );
+    }
+
+    #[test]
+    fn a_colour_or_gauge_a_component_declares_otherwise_stands_beside_the_gauge() {
+        let design = wired_inside(
+            "pub port p \"P\"; pub port q \"Q\"; pub port r \"R\"; pub port s \"S\";\n\
+             connector x1 \"X\" { port a \"A\" pin 1; port b \"B\" pin 2; port c \"C\" pin 3; port d \"D\" pin 4; }\n\
+             wire orange 4 [a, p];\nwire red 4 [b, q];\nwire orange 1 [c, r];\n\
+             wire red 1 \"IN\" [d, s] { length: 1m; }",
+            "wire red 1 [dev.p, ecu.p1];\nwire red 1 [dev.q, ecu.p2];\n\
+             wire red 1 [dev.r, ecu.p3];\nwire red 1 [dev.s, ecu.p4];",
+        );
+        let table = table_of(&design);
+        let gauges: Vec<_> = table.rows.iter().map(|r| r.entries[0].gauge()).collect();
+        let expect = [
+            "1mm² (OG 4mm² in m)",
+            "1mm² (4mm² in m)",
+            "1mm² (OG in m)",
+            // Agreeing on both, whatever else differs: no mark.
+            "1mm²",
+        ];
+        assert_eq!(gauges, expect.map(|gauge| Some(gauge.to_string())));
+        // The column holds the longest of them whole.
+        assert!(table.columns.gauge >= WIRE_FONT.width(expect[0]));
+        let svg = render(
+            &design,
+            &pinout_view("m", &[("x1", 0.0, 0.0)]),
+            SvgMode::Standalone,
+        );
+        assert_eq!(texts(&svg, "pin-gauge"), expect);
     }
 
     #[test]
