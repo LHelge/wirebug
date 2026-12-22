@@ -1,6 +1,6 @@
 {
   "name": "wirebug",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Write and review wirebug .wb projects: the wirebug-dsl language skill and the wirebug language server (needs the wirebug binary on PATH)",
   "author": {
     "name": "LHelge",
