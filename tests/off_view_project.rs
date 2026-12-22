@@ -273,3 +273,50 @@ fn a_short_drawn_wire_keeps_its_port_s_reference() {
         );
     }
 }
+
+/// The points of every off-view stub of `svg`, in draw order.
+fn stubs(svg: &str) -> Vec<Vec<(f64, f64)>> {
+    svg.lines()
+        .filter(|line| line.contains("class=\"wire off-view-stub\""))
+        .map(|line| {
+            let points = line.split(" points=\"").nth(1).expect("points");
+            let points = &points[..points.find('"').expect("a closing quote")];
+            points
+                .split(' ')
+                .map(|point| {
+                    let (x, y) = point.split_once(',').expect("a point");
+                    (x.parse().expect("an x"), y.parse().expect("a y"))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_reference_just_too_long_for_its_line_shortens_rather_than_kink_its_stub() {
+    // `fuses.sw` has no drawn wire. One grid step less room before the wire
+    // passing in front of it costs its reference some detail, which the
+    // tooltip keeps; its stub stays the same straight line.
+    let views = limits();
+    let title = "sp_sw_feed (heater.pos, siren.pos)";
+    let roomy = view(&views, "Room on the line");
+    let short = view(&views, "Just short of room");
+    assert_eq!(
+        references(&roomy),
+        [reference(
+            "fuses.sw",
+            "→ sp_sw_feed (heater.pos, +1 more)",
+            title
+        )]
+    );
+    assert_eq!(
+        references(&short),
+        [reference("fuses.sw", "→ sp_sw_feed", title)]
+    );
+    let stub = stubs(&short);
+    assert!(
+        matches!(stub.as_slice(), [line] if line.len() == 2 && line[0].1 == line[1].1),
+        "{stub:?}"
+    );
+    assert_eq!(stubs(&roomy), stub);
+}

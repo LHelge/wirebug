@@ -15,10 +15,15 @@
 //! exist, and each reference is then fitted round what is drawn
 //! ([`Placement::off_views`]): it takes the most detailed text that sits
 //! clear of every wire, box, title, label, annotation, code and reference
-//! already placed, and that keeps the view within `MAX_CANVAS`; where no
-//! text fits it keeps its stub alone, and where not even the stub fits it
-//! is left out. So `check`, which lays the view out the same way, reports
-//! exactly what it would without references.
+//! already placed, and that keeps the view within `MAX_CANVAS`. For a port
+//! that also has a drawn wire, a detailed text beside the stub's line, at
+//! the end of a leader, goes before a shorter one on it: the leader reads
+//! as a second wire branching off. For a port with none it would read as a
+//! kink in the stub, so there any text on the line, down to the arrow
+//! alone, goes before one beside it. Where no text fits it keeps its stub
+//! alone, and where not even the stub fits it is left out. So `check`,
+//! which lays the view out the same way, reports exactly what it would
+//! without references.
 
 use std::fmt;
 
@@ -222,9 +227,9 @@ pub(super) struct OffView {
     stub: f64,
     /// Where the text can go: first on the stub's line, past its end;
     /// then beside it, at the end of a leader (for a port whose drawn wire
-    /// runs on along that line). A beside lane exists only where its text
-    /// lies strictly nearer its own port's line than any other port's on
-    /// the side.
+    /// runs on along that line, or whose line has no room for any text).
+    /// A beside lane exists only where its text lies strictly nearer its
+    /// own port's line than any other port's on the side.
     lanes: Vec<Lane>,
     /// Which of `lanes` the reference is drawn in.
     lane: usize,
@@ -880,12 +885,14 @@ impl Placement {
     /// enclosure's), each fitted against the ones before it.
     ///
     /// Its text is the most detailed rung of its ladder (from the one
-    /// within `MAX_CHARS` down to the arrow alone) that fits somewhere:
-    /// on the stub's line, if the stub is clear ([`Clutter::blocking`]:
-    /// the port's own drawn wire and its code are not in its way), else
-    /// beside it at the end of a leader branching at the nearest point
-    /// along the line at which the leader (clear of everything but its
-    /// own port's wires) and the text are clear ([`LeaderScan`]). The text
+    /// within `MAX_CHARS` down to the arrow alone) that fits somewhere, or,
+    /// for a port with no drawn wire, that fits on the stub's line, and
+    /// only when none does there, beside it. On the stub's line, it fits
+    /// if the stub is clear ([`Clutter::blocking`]: the port's own drawn
+    /// wire and its code are not in its way) and the text is; beside it,
+    /// at the end of a leader branching at the nearest point along the
+    /// line at which the leader (clear of everything but its own port's
+    /// wires) and the text are clear ([`LeaderScan`]). The text
     /// sits clear of every wire, box, title, pin annotation, port label,
     /// code, text box and earlier reference. With no rung fitting
     /// anywhere, the stub stays alone, cut short of whatever is in its way
@@ -923,8 +930,8 @@ impl Placement {
                     },
                     None => WireEnd::Own(port.port.clone()),
                 };
-                let Some(reference) = OffView::new(owner, pc, port, here.contains(&end), grid)
-                else {
+                let has_drawn_wire = here.contains(&end);
+                let Some(reference) = OffView::new(owner, pc, port, has_drawn_wire, grid) else {
                     continue;
                 };
                 // Where the port's own drawn wires first run to, from it.
@@ -965,6 +972,11 @@ impl Placement {
                         trial.lane = lane;
                         candidates.push(trial);
                     }
+                }
+                // With no drawn wire to branch off, a leader is a kink: every
+                // text on the line comes before any beside it.
+                if !has_drawn_wire {
+                    candidates.sort_by_key(|trial| trial.lane > 0);
                 }
                 let mut alone = reference.clone();
                 alone.shown = None;
@@ -1664,6 +1676,82 @@ component sys {
         assert_eq!(reference_above(13.0), ["s: → x1.p, x2.p, x3.p"]);
         assert_eq!(reference_above(10.0), ["s: → 3 more"]);
         assert_eq!(reference_above(7.0), ["s: →"]);
+    }
+
+    /// The reference of `a.sw`, whose line `a.feed`'s wire crosses on its
+    /// way down to `b`, `apart` grid steps off. With `wired`, `a.sw` is also
+    /// wired to `c`, below `a`, which the view shows.
+    fn fit_crossed(apart: f64, wired: bool) -> Fitted {
+        let drawn = if wired {
+            "wire blue 1 [a.sw, c.p];"
+        } else {
+            ""
+        };
+        let design = design_from(&format!(
+            r#"
+component sys {{
+    a: Blk;
+    b: Blk;
+    c: Blk;
+    x1: Blk;
+    x2: Blk;
+    x3: Blk;
+    wire red 1 [a.feed, b.p];
+    {drawn}
+    wire black 1 [a.sw, x1.p, x2.p, x3.p];
+    component Blk {{
+        pub port feed "FEED";
+        pub port sw "SW";
+        pub port p "P";
+    }}
+}}
+"#
+        ));
+        let view = view_of(
+            "sys",
+            &[
+                ("a", 0.0, 0.0, &[("feed", Side::East), ("sw", Side::East)]),
+                ("b", apart, 8.0, &[("p", Side::West)]),
+                ("c", 0.0, 14.0, &[("p", Side::East)]),
+            ],
+        );
+        let fitted = fit(&design, &view, 15.0);
+        assert_clear(&fitted);
+        assert_eq!(fitted.references.len(), 1);
+        fitted
+    }
+
+    #[test]
+    fn a_port_with_no_drawn_wire_keeps_its_stub_straight_at_any_distance() {
+        // The less room before the wire across its line, the less the
+        // reference says, but always on the line.
+        let mut said = Vec::new();
+        for apart in 20..=40 {
+            let fitted = fit_crossed(f64::from(apart), false);
+            assert_eq!(fitted.references[0].path().len(), 2, "{apart} apart");
+            said.extend(texts(&fitted));
+        }
+        said.dedup();
+        assert_eq!(
+            said,
+            [
+                "sw: → 3 more",
+                "sw: → x1.p, +2 more",
+                "sw: → x1.p, x2.p, x3.p"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_port_with_a_drawn_wire_says_more_beside_its_line_than_on_it() {
+        // Two steps nearer, `3 more` fits on the line, so it does here too;
+        // the leader reads as a second wire, and carries the whole list.
+        let nearer = fit_crossed(20.0, true);
+        assert_eq!(texts(&nearer), ["sw: → 3 more"]);
+        assert_eq!(nearer.references[0].lane, 0);
+        let fitted = fit_crossed(22.0, true);
+        assert_eq!(texts(&fitted), ["sw: → x1.p, x2.p, x3.p"]);
+        assert!(fitted.references[0].lane > 0);
     }
 
     #[test]
