@@ -82,5 +82,5 @@ fn a_wire_within_a_column_is_drawn_clear_of_both_tables() {
             wires += 1;
         }
     }
-    assert_eq!(wires, 12, "every loose wire of the three views");
+    assert_eq!(wires, 19, "every loose wire of every view");
 }
