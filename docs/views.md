@@ -89,7 +89,9 @@ ports can be listed, each once per include (`duplicate_view_port`).
 The listing is also the scope: a box shows only the ports it lists, and a
 wire is drawn only between two listed ports. A listed port whose wire goes
 somewhere the view does not show ends in a short stub that names where it
-goes (`→ vcm.can_h`).
+goes (`→ vcm.can_h`). Where room is short the text says less, down to the
+arrow alone, and its tooltip keeps the whole list; a port with no drawn wire
+shortens its text before it moves it off the stub's line.
 
 A splice or an inline connector is never drawn in a schematic. The ports
 wired to it show connected instead: a signal that runs from one device to

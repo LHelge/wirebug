@@ -832,8 +832,13 @@ is fitted against everything drawn and every reference fitted before it:
 - **Text.** Its ladder runs from the most detailed text within
   `MAX_CHARS` (32): all far ends, then fewer with `+N more`, then
   `N more`, then the arrow alone (a splice lists what it joins as far as
-  room allows). Each rung is tried on the stub's line (unless the stub
-  runs into something), then in each beside lane at the end of a leader.
+  room allows). For a port that also has a drawn wire, each rung is tried
+  on the stub's line (unless the stub runs into something), then in each
+  beside lane at the end of a leader, before the next rung: its leader
+  reads as a second wire branching off. For a port with no drawn wire a
+  leader reads as a kink in the stub, so every rung is tried on the line
+  before any beside it: it says less rather than leave its line, and goes
+  beside only when not even the arrow fits there.
   The leader's branch is the nearest point along the line, in whole units
   from `MIN_STUB` out to as far as the port's own drawn wire runs on along
   it (or the stub's end), at which the jog and the run (new ink: clear of
@@ -843,7 +848,7 @@ is fitted against everything drawn and every reference fitted before it:
   leg along the line is blocked). The text must sit clear of every wire
   (with its casing), box, title, pin annotation (where it is drawn, moved
   past a title or not), port label, code, text box and earlier reference.
-  The first rung that fits in any of its places is drawn.
+  The first that fits, in that order, is drawn.
 - **Stub alone.** With no rung fitting anywhere, the stub is drawn alone,
   with its tooltip: cut 1 short of the first thing on its line in its
   way, and left out if that leaves it shorter than `MIN_STUB` (past the

@@ -1,13 +1,14 @@
 ---
 id: ygw.vq
 title: "Schematic: an off-view stub kinks when its text just fails to fit on its line"
-status: open
+status: done
 priority: P3
 created: "2026-12-22T18:38:04.466958875Z"
-updated: "2026-12-22T18:40:30.095214911Z"
+updated: "2026-12-22T18:46:24.833367057Z"
 tags:
   - render
   - schematic
+attempts: 1
 ---
 
 ## Summary

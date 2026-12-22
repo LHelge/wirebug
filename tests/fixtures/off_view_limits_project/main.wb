@@ -16,6 +16,10 @@ component Vehicle {
     bms:   Bms "Battery management master";
     lamp:  Lamp;
     farl:  Lamp;
+    fuses: Fuses;
+    load:  Load;
+    heater: Load;
+    siren: Load;
 
     pub port feed "FEED";
 
@@ -68,6 +72,15 @@ component Vehicle {
     wire red  0.5 [c.p2, d.p2];
     wire blue 0.5 [c.p2, gone.p2];
 
+    // `fuses.feed` runs across to `load`, lower down, so the wire passes in
+    // front of `fuses.sw`, which has no drawn wire: how far `load` stands
+    // off decides what fits on the line of `sw`'s stub.
+    wire red 1.0 [fuses.feed, load.pos];
+    splice sp_sw_feed;
+    wire black 1.0 [fuses.sw,   sp_sw_feed];
+    wire black 1.0 [sp_sw_feed, heater.pos];
+    wire black 1.0 [sp_sw_feed, siren.pos];
+
     component Module {
         pub port sig "SIG";
         pub port out "OUT";
@@ -119,6 +132,22 @@ component Vehicle {
         pub port p1 "P1";
         pub port p2 "P2";
         pub port p3 "P3";
+    }
+    component Fuses {
+        connector inputs "Inputs 1p" {
+            pub port feed "FEED" pin 1;
+        }
+        connector outputs "Outputs 1p" {
+            pub port sw "SW" pin 1;
+        }
+    }
+    component Load {
+        connector x1 "X1" {
+            pub port pos "+" pin 1;
+        }
+        connector x2 "X2" {
+            pub port neg "-" pin 1;
+        }
     }
     component Device {
         pub port q "Q";
@@ -198,5 +227,23 @@ view schematic "Under a long title" {
     }
     include lamp at (0, -14) ports {
         south: pwr, gnd;
+    }
+}
+
+view schematic "Room on the line" {
+    include fuses at (0, 0) ports {
+        east: feed, sw;
+    }
+    include load at (34, 6) ports {
+        west: pos;
+    }
+}
+
+view schematic "Just short of room" {
+    include fuses at (0, 0) ports {
+        east: feed, sw;
+    }
+    include load at (33, 6) ports {
+        west: pos;
     }
 }
