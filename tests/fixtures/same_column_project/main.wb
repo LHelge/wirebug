@@ -72,6 +72,17 @@ component Vehicle {
     }
     wire white 0.5 "HUB" [door.c, hub.a, relay.a];
 
+    west:  Module "West";
+    upper: Module "Upper";
+    under: Module "Under";
+    east:  Module "East";
+    wire white 0.5 "W1" [upper.a, west.a];
+    wire white 0.5 "W2" [upper.b, west.b];
+    wire white 0.5 "E1" [under.a, east.a];
+    wire white 0.5 "E2" [under.b, east.b];
+    wire red   0.5 "L1" [upper.a, under.a];
+    wire blue  0.5 "L2" [upper.b, under.b];
+
     component Module {
         connector x1 "5p" {
             pub port a "A" pin 1;
@@ -136,4 +147,13 @@ view harness "Side cable" {
     include lock.x1  at (0, 20);
     include hub.x1   at (30, 0);
     include relay.x1 at (30, 20);
+}
+
+// Pins turned opposite ways again, two wires sharing a gap too low for the
+// usual distance between them.
+view harness "Low gap" {
+    include west.x1  at (-20, 0);
+    include upper.x1 at (0, 0);
+    include under.x1 at (0, 6);
+    include east.x1  at (20, 6);
 }

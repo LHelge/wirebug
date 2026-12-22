@@ -1038,7 +1038,7 @@ height, or packed tighter in a narrow gap; the conductors that span least
 go first, nearest the column. When a box is level with a pin and in the
 way to that lane, each end takes a lane of its own instead (down the gap
 before that box) and the two are joined by a crossing between boxes
-(`Run::Crossing`). Facing follows from it
+(`Run::Crossing`), crossings too packing tighter in a low gap. Facing follows from it
 (`face_pins`, `settle_columns`): such a loose wire has no left or right of
 its own, so its pins leave by the side another conductor turned either of
 them to, down a chain of links too, and otherwise by the column's outer

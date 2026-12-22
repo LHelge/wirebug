@@ -1632,6 +1632,7 @@ component sys {
             "Touching neighbours",
             "Two over one",
             "Side cable",
+            "Low gap",
         ] {
             let layout = same_column_layout(title);
             let vb = layout.viewbox(false);
@@ -1773,6 +1774,31 @@ component sys {
             panic!("across under the table: {detour:?}");
         };
         assert!(left < two.origin.x && y > two.bottom());
+    }
+
+    /// Two crossings in a gap too low for their usual distance: both stay
+    /// between the tables, and neither annotation covers the other.
+    #[test]
+    fn wires_sharing_a_low_gap_both_cross_inside_it_with_their_annotations() {
+        let layout = same_column_layout("Low gap");
+        let node = |title: &str| {
+            let node = layout.nodes.iter().find(|n| n.title == title);
+            node.expect("node").bounds()
+        };
+        let (top, bottom) = (node("Upper").bottom(), node("Under").origin.y);
+        assert!(bottom - top < 44.0, "too low for two at the usual distance");
+        let wires = ["L1", "L2"].map(|label| loose(&layout, label));
+        for wire in wires {
+            let layout::LooseRoute::Column(detour) = &wire.route else {
+                panic!("beside the column");
+            };
+            let column::Run::Crossing { y, .. } = detour.run else {
+                panic!("across the column: {detour:?}");
+            };
+            assert!(top < y && y < bottom);
+        }
+        let [first, second] = wires.map(|wire| wire.annotation_bounds());
+        assert!(!first.overlaps(&second));
     }
 
     /// Regression: the way out of a cable's box back to the column both its
