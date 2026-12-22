@@ -1743,6 +1743,41 @@ component sys {{
     }
 
     #[test]
+    fn a_port_with_no_drawn_wire_goes_beside_a_line_with_no_room_for_any_text() {
+        // `b`'s bottom edge lies on the line of `a.sw`: not even the arrow
+        // fits on it, while the lane below is free for the whole list.
+        let design = design_from(
+            r#"
+component sys {
+    a: Blk;
+    b: Blk;
+    x1: Blk;
+    x2: Blk;
+    x3: Blk;
+    wire black 1 [a.sw, x1.p, x2.p, x3.p];
+    component Blk {
+        pub port sw "SW";
+        pub port p "P";
+    }
+}
+"#,
+        );
+        let view = view_of(
+            "sys",
+            &[
+                ("a", 0.0, 0.0, &[("sw", Side::East)]),
+                ("b", 13.0, -2.0, &[("p", Side::East)]),
+            ],
+        );
+        let fitted = fit(&design, &view, 15.0);
+        assert_clear(&fitted);
+        assert_eq!(texts(&fitted), ["sw: → x1.p, x2.p, x3.p"]);
+        let reference = &fitted.references[0];
+        assert!(reference.lane > 0);
+        assert_eq!(reference.path().len(), 4);
+    }
+
+    #[test]
     fn a_port_with_a_drawn_wire_says_more_beside_its_line_than_on_it() {
         // Two steps nearer, `3 more` fits on the line, so it does here too;
         // the leader reads as a second wire, and carries the whole list.
