@@ -1042,6 +1042,54 @@ component Loom {
     }
 
     #[test]
+    fn excludes_tell_apart_the_halves_two_views_with_both_sides_draw() {
+        // Each view includes both devices, so by its includes alone it would
+        // draw all four conductors, into the half it shows.
+        let car = |ecu_side: &str, pedal_side: &str| {
+            design(&format!(
+                "{USES}{INLINE}component Car {{ ecu: Ecu; pedal: Ecu;\n\
+                 inline ic {{ male: M2; female: F2;\n\
+                   port sig \"SIG\" pin 1; port ret \"RET\" pin 2; }}\n\
+                 wire green 0.5 [ecu.pwr, ic.sig]; wire black 0.5 [ecu.can, ic.ret];\n\
+                 wire green 0.5 [ic.sig, pedal.pwr]; wire black 0.5 [ic.ret, pedal.can]; }}\n\
+                 view harness \"ECU side\" {{ include ecu.x1 at (0, 0);\n\
+                   include ic.female at (15, 0); include pedal.x1 at (30, 0); {ecu_side} }}\n\
+                 view harness \"Pedal side\" {{ include ecu.x1 at (0, 0);\n\
+                   include ic.male at (15, 0); include pedal.x1 at (30, 0); {pedal_side} }}\n"
+            ))
+        };
+        let listed = |design: &Design, half: Half| -> Vec<(String, HalfFit)> {
+            let tables = PinTables::from(design);
+            let table = table(&tables, "Car.ic", "ic", Some(half));
+            [1, 2]
+                .into_iter()
+                .flat_map(|pin| conductors(cavity(table, pin)))
+                .map(|c| (far(&c.far), c.half))
+                .collect()
+        };
+        let excluding = car(
+            "exclude pedal.pwr; exclude pedal.can;",
+            "exclude ecu.pwr; exclude ecu.can;",
+        );
+        let assigned = |ends: [&str; 2]| ends.map(|end| (end.to_string(), HalfFit::Assigned));
+        assert_eq!(
+            listed(&excluding, Half::Female),
+            assigned(["port:Car.ecu.pwr", "port:Car.ecu.can"])
+        );
+        assert_eq!(
+            listed(&excluding, Half::Male),
+            assigned(["port:Car.pedal.pwr", "port:Car.pedal.can"])
+        );
+        // Without them the views disagree, and nothing is assigned.
+        let including = car("", "");
+        for half in [Half::Male, Half::Female] {
+            let all = listed(&including, half);
+            assert_eq!(all.len(), 4);
+            assert!(all.iter().all(|(_, fit)| *fit == HalfFit::Undetermined));
+        }
+    }
+
+    #[test]
     fn a_boundary_port_on_the_owners_connector_lists_the_inside_and_the_outside() {
         let design = design(&format!(
             "{USES}component Car {{ ecu: Ecu; loom: Loom; wire red 1 [ecu.pwr, loom.out]; }}\n"
