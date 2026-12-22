@@ -1,0 +1,5 @@
+[project]
+name = "boundary-wires-fixture"
+version = "0.1.0"
+description = "Boundary-wire fixture: conductors a component passes through its ports, which the exports list once"
+revision = "fixture"

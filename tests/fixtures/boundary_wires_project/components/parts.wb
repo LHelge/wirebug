@@ -1,0 +1,33 @@
+// The devices the conductors end on, each with one connector.
+
+component Ecu {
+    connector x1 "ECU 8p" {
+        pub port pwr      "12V"      pin 1;
+        pub port gnd      "GND"      pin 2;
+        pub port can_h    "CAN H"    pin 3;
+        pub port can_l    "CAN L"    pin 4;
+        pub port lamp_l   "LAMP L"   pin 5;
+        pub port lamp_r   "LAMP R"   pin 6;
+        pub port hvil_out "HVIL OUT" pin 7;
+    }
+}
+
+component Fan {
+    connector x1 "Fan 2p" {
+        pub port pos "+" pin 1;
+        pub port neg "-" pin 2;
+    }
+}
+
+component Fuse {
+    connector x1 "Fuse holder 2p" {
+        pub port in  "IN"  pin 1;
+        pub port out "OUT" pin 2;
+    }
+}
+
+component Lamp {
+    connector x1 "Lamp 1p" {
+        pub port pos "+" pin 1;
+    }
+}

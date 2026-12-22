@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use super::ends::EndRecord;
+use super::joined::{self, DifferenceRecord};
 use super::{Sheet, Table, field, pair_number};
 use crate::dsl::ir::Screened;
 use crate::export::{Cable, Row, RowKind, RowLength, WireList};
@@ -32,7 +33,8 @@ enum WireRecord {
 /// A conductor: one segment of a wire.
 #[derive(Debug, Serialize)]
 struct ConductorRecord {
-    /// The instance whose body declares the wire.
+    /// The instance whose body declares the wire, the governing one of a
+    /// joined conductor's: label, colour, gauge, type and part are its.
     owner: String,
     cable: Option<CableRecord>,
     /// The conductor's twisted pair in its cable, from 1.
@@ -54,6 +56,14 @@ struct ConductorRecord {
     length_m: Option<f64>,
     /// Set on each segment of a rail, a wire with more than two ends.
     rail: Option<RailRecord>,
+    /// The boundary ports the conductor is joined through, from `from` to
+    /// `to`: empty for a conductor one wire declares.
+    through: Vec<String>,
+    /// The instance declaring each wire joined to the owner's, in the same
+    /// order.
+    joined_owners: Vec<String>,
+    /// What those wires declare that the row does not say.
+    differences: Vec<DifferenceRecord>,
 }
 
 /// A segment of a rail: which one, and the whole rail's length.
@@ -155,6 +165,16 @@ impl From<&Row<'_>> for WireRecord {
                     to: EndRecord::from(to),
                     length_m: row.length.copper().map(|length| length.metres()),
                     rail,
+                    through: conductor
+                        .through
+                        .iter()
+                        .map(|at| format!("{}.{}", at.instance.path, at.port.name))
+                        .collect(),
+                    joined_owners: conductor
+                        .joined()
+                        .map(|declared| declared.owner.path.to_string())
+                        .collect(),
+                    differences: DifferenceRecord::all(&row.differences()),
                 }))
             }
             RowKind::Shield(shield) => {
@@ -208,6 +228,9 @@ impl Sheet for WireSheet {
         "length_m",
         "rail_length_m",
         "rail_segment",
+        "through",
+        "joined_owners",
+        "differences",
     ];
 
     fn csv_rows(&self) -> Vec<Vec<String>> {
@@ -238,6 +261,9 @@ impl WireRecord {
                 row.push(field(c.length_m));
                 row.push(field(c.rail.as_ref().map(|rail| rail.length_m)));
                 row.push(field(c.rail.as_ref().map(|rail| rail.segment)));
+                row.push(c.through.join(";"));
+                row.push(c.joined_owners.join(";"));
+                row.push(joined::list(&c.differences));
             }
             Self::Shield(s) => {
                 row.push("shield".to_string());
@@ -251,8 +277,9 @@ impl WireRecord {
                 row.extend(EndRecord::fields(s.drain.first()));
                 row.extend(EndRecord::fields(s.drain.get(1)));
                 // A screen is cut with its cable (`cable_length_m`): it is
-                // no copper of its own, so it adds nothing to `length_m`.
-                row.extend(std::iter::repeat_n(String::new(), 3));
+                // no copper of its own, so it adds nothing to `length_m`. Nor
+                // is it ever joined.
+                row.extend(std::iter::repeat_n(String::new(), 6));
             }
         }
         row

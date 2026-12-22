@@ -3,15 +3,23 @@
 
 use std::fmt;
 
+use super::join::Joints;
 use crate::dsl::ir::{
     CableMeta, CableName, ConnectorName, Design, InlineMeta, Instance, Length, Pin, Port, Screened,
-    Shield, ShieldTermination, Splice, Wire, WireEnd, WireSegment,
+    Shield, ShieldTermination, Splice, Wire, WireColor, WireEnd, WireSegment,
 };
 
 /// A design's wire list (cut list): one [`Row`] per physical conductor —
 /// each segment of each wire, a multi-endpoint rail chain-decomposed by
 /// [`Wire::segments`] exactly as the drawings decompose it — and one per
 /// cable screen ([`RowKind::Shield`]).
+///
+/// A component's own wire to one of its ports on no connector continues
+/// the wire the enclosing component declares to that port: the two are one
+/// conductor and one row, listed where the outermost of them is declared,
+/// with that wire's data ([`Conductor::declarations`]). What is not
+/// certainly one conductor is not joined, and ends on the port
+/// ([`End::Boundary`]).
 ///
 /// Rows cover every instance, the root and each nested one, and carry the
 /// instance that declares them ([`Row::owner`]). Rows are per placement: a
@@ -28,12 +36,81 @@ pub struct WireList<'d> {
 
 impl<'d> From<&'d Design> for WireList<'d> {
     fn from(design: &'d Design) -> Self {
-        Self {
-            rows: design
-                .instances
-                .values()
-                .flat_map(|owner| Row::all_of(design, owner))
+        let owners: Vec<OwnRows<'d>> = design
+            .instances
+            .values()
+            .map(|owner| OwnRows::of(design, owner))
+            .collect();
+        let joints = Joints::new(
+            owners
+                .iter()
+                .flat_map(|own| own.segments.iter().copied())
                 .collect(),
+            owners
+                .iter()
+                .flat_map(|own| own.screens.iter().flat_map(Row::ends)),
+        );
+        let mut conductors = joints.conductors().into_iter();
+        let mut rows = Vec::new();
+        for own in owners {
+            rows.extend(
+                conductors
+                    .by_ref()
+                    .take(own.segments.len())
+                    .zip(own.segments)
+                    .filter_map(|(conductor, declared)| {
+                        let (conductor, length) = conductor?;
+                        Some(Row {
+                            owner: declared.owner,
+                            cable: declared.cable,
+                            length,
+                            kind: RowKind::Conductor(conductor),
+                        })
+                    }),
+            );
+            rows.extend(own.screens);
+        }
+        Self { rows }
+    }
+}
+
+/// What one instance's body declares: its wires' segments, in declaration
+/// order, and the rows of its cables' screens.
+struct OwnRows<'d> {
+    segments: Vec<Declaration<'d>>,
+    screens: Vec<Row<'d>>,
+}
+
+impl<'d> OwnRows<'d> {
+    fn of(design: &'d Design, owner: &'d Instance) -> Self {
+        let segments = owner.wires.iter().flat_map(|wire| {
+            let cable = wire.cable.as_ref().and_then(|name| Cable::of(owner, name));
+            let length = owner.effective_length(wire);
+            wire.segments().map(move |segment| Declaration {
+                owner,
+                cable,
+                wire,
+                segment,
+                ends: segment.ends.map(|end| End::of(design, owner, end)),
+                length: RowLength::of(wire, length, &segment),
+                continuation: false,
+            })
+        });
+        let screens = owner.cables.iter().flat_map(|(name, meta)| {
+            meta.shields().map(move |(screened, shield)| Row {
+                owner,
+                cable: Some(Cable { name, meta }),
+                length: meta.length.map_or(RowLength::Unset, RowLength::Own),
+                kind: RowKind::Shield(ShieldRun {
+                    screened,
+                    shield,
+                    drain: Drain::of(design, owner, &shield.termination),
+                }),
+            })
+        });
+        Self {
+            segments: segments.collect(),
+            screens: screens.collect(),
         }
     }
 }
@@ -115,11 +192,13 @@ impl<'a, 'd> IntoIterator for &'a WireList<'d> {
 
 /// One line of the wire list: a conductor or a screen, with what the two
 /// share.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Row<'d> {
-    /// The instance whose component body declares the conductor or screen.
-    /// Its ends are named relative to it (`Conductor::segment`), and each
-    /// [`End`] also knows the full path of what it lands on.
+    /// The instance whose component body declares the conductor or screen:
+    /// for a conductor joined from several wires, the one whose wire
+    /// governs it ([`Conductor::wire`]). `Conductor::segment` names its ends
+    /// relative to it, and each [`End`] knows the full path of what it
+    /// lands on.
     pub owner: &'d Instance,
     /// The cable the row runs in; `None` for a loose wire.
     pub cable: Option<Cable<'d>>,
@@ -130,37 +209,6 @@ pub struct Row<'d> {
 }
 
 impl<'d> Row<'d> {
-    /// The rows `owner` declares: its conductors, then its cables' screens.
-    fn all_of(design: &'d Design, owner: &'d Instance) -> impl Iterator<Item = Self> {
-        let conductors = owner.wires.iter().flat_map(move |wire| {
-            let cable = wire.cable.as_ref().and_then(|name| Cable::of(owner, name));
-            let length = owner.effective_length(wire);
-            wire.segments().map(move |segment| Self {
-                owner,
-                cable,
-                length: RowLength::of(wire, length, &segment),
-                kind: RowKind::Conductor(Conductor {
-                    wire,
-                    segment,
-                    ends: segment.ends.map(|end| End::of(design, owner, end)),
-                }),
-            })
-        });
-        let shields = owner.cables.iter().flat_map(move |(name, meta)| {
-            meta.shields().map(move |(screened, shield)| Self {
-                owner,
-                cable: Some(Cable { name, meta }),
-                length: meta.length.map_or(RowLength::Unset, RowLength::Own),
-                kind: RowKind::Shield(ShieldRun {
-                    screened,
-                    shield,
-                    drain: Drain::of(design, owner, &shield.termination),
-                }),
-            })
-        });
-        conductors.chain(shields)
-    }
-
     /// Where the row lands: a conductor's two ends, or the pins a screen's
     /// drain is terminated on (none, one or two).
     pub fn ends(&self) -> &[End<'d>] {
@@ -169,6 +217,75 @@ impl<'d> Row<'d> {
             RowKind::Shield(shield) => shield.drain.ends(),
         }
     }
+
+    /// What the wires joined into the row declare that the row does not
+    /// say, in the conductor's order. A continuation that leaves its label,
+    /// `type`, `part` or length out differs in nothing; one that sets what
+    /// the governing wire leaves out does. Empty for a conductor of one
+    /// wire, and for a screen.
+    pub fn differences(&self) -> Vec<Difference<'d>> {
+        let RowKind::Conductor(conductor) = &self.kind else {
+            return Vec::new();
+        };
+        let governing = conductor.wire;
+        let mut differences = Vec::new();
+        for declared in &conductor.declarations {
+            let wire = declared.wire;
+            let text = |own: &'d Option<String>, governing: &Option<String>| {
+                own.as_deref()
+                    .filter(|own| governing.as_deref() != Some(*own))
+            };
+            // The runs' lengths are the row's, when it has one.
+            let in_row = !declared.continuation && self.length != RowLength::Unset;
+            let values = [
+                text(&wire.label, &governing.label).map(DeclaredValue::Label),
+                (wire.color != governing.color).then_some(DeclaredValue::Color(&wire.color)),
+                (wire.gauge != governing.gauge).then_some(DeclaredValue::Gauge(wire.gauge)),
+                text(&wire.r#type, &governing.r#type).map(DeclaredValue::Type),
+                text(&wire.part, &governing.part).map(DeclaredValue::Part),
+                match declared.length {
+                    length if in_row || length == self.length => None,
+                    RowLength::Unset => None,
+                    RowLength::Own(length) => Some(DeclaredValue::Length(length)),
+                    RowLength::Rail { total, .. } => Some(DeclaredValue::RailLength(total)),
+                },
+            ];
+            differences.extend(values.into_iter().flatten().map(|value| Difference {
+                owner: declared.owner,
+                value,
+            }));
+        }
+        differences
+    }
+}
+
+/// Something one of the wires joined into a [`Row`] declares, and the row,
+/// which takes its data from another of them, does not say.
+#[derive(Debug, Clone, Copy)]
+pub struct Difference<'d> {
+    /// The instance whose body declares the wire.
+    pub owner: &'d Instance,
+    /// What it declares.
+    pub value: DeclaredValue<'d>,
+}
+
+/// A value a wire declares.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DeclaredValue<'d> {
+    /// Its label.
+    Label(&'d str),
+    /// Its colour.
+    Color(&'d WireColor),
+    /// Its cross-section, in mm².
+    Gauge(f64),
+    /// Its insulation type.
+    Type(&'d str),
+    /// Its part number.
+    Part(&'d str),
+    /// The length of a two-ended wire.
+    Length(Length),
+    /// The whole length of the rail the wire is a segment of.
+    RailLength(Length),
 }
 
 /// The length a [`Row`] stands for. A `length` on a wire with more than two
@@ -184,7 +301,8 @@ pub enum RowLength {
     Own(Length),
     /// One segment of a rail, a wire with more than two ends: `total` is
     /// the whole rail's length, not this segment's. `first` marks the
-    /// rail's first segment, the one row that counts the rail's copper.
+    /// rail's first segment with a row of its own, the one row that counts
+    /// the rail's copper.
     Rail { total: Length, first: bool },
 }
 
@@ -201,6 +319,19 @@ impl RowLength {
             },
             Some(own) => Self::Own(own),
         }
+    }
+
+    /// The length of a conductor declared as `runs`: its one run's, or, for
+    /// a conductor that goes straight through a component, the sum of the
+    /// runs on either side, unset unless each has one. (A rail's segment is
+    /// never one of several runs.)
+    pub(super) fn of_runs(runs: impl IntoIterator<Item = Self>) -> Self {
+        runs.into_iter()
+            .reduce(|total, run| match (total, run) {
+                (Self::Own(total), Self::Own(run)) => Self::Own(total + run),
+                _ => Self::Unset,
+            })
+            .unwrap_or(Self::Unset)
     }
 
     /// The copper this row adds to a total: its own length; a rail's whole
@@ -238,28 +369,74 @@ impl<'d> Cable<'d> {
 }
 
 /// What a [`Row`] is: a conductor to cut, or a cable screen.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum RowKind<'d> {
-    /// A conductor: one segment of a wire.
+    /// A conductor: one segment of a wire, with what continues it.
     Conductor(Conductor<'d>),
     /// A screen is not a conductor (no colour, no gauge), but it is cut
     /// with its cable and its drain lands on pins, so it has a row.
     Shield(ShieldRun<'d>),
 }
 
-/// One physical conductor: one segment of a wire. Its colour (name and
-/// IEC 60757 code, [`WireColor`](crate::dsl::ir::WireColor)), gauge, label,
-/// `type`, `part` and twisted-pair number are its wire's fields.
-#[derive(Debug, Clone, Copy)]
+/// One physical conductor: one segment of a wire, with the wires that
+/// continue it through the boundaries of the components it passes. Its
+/// colour (name and IEC 60757 code, [`WireColor`]), gauge, label, `type`,
+/// `part` and twisted-pair number are its governing wire's fields.
+#[derive(Debug, Clone)]
 pub struct Conductor<'d> {
     /// The wire the conductor is a segment of. Two conductors in one
-    /// cavity (a double crimp) are two wires, so two rows.
+    /// cavity (a double crimp) are two wires, so two rows. Of the wires
+    /// joined into one conductor it is the governing one: the outermost
+    /// component's, the first in source order when that declares several.
     pub wire: &'d Wire,
-    /// Which segment of the wire it is, with its ends as the owner's body
+    /// Which segment of `wire` it is, with its ends as the owner's body
     /// names them.
     pub segment: WireSegment<'d>,
-    /// The segment's two ends, resolved, in the order the wire lists them.
+    /// The conductor's two ends, resolved, in the order `wire` lists them.
+    /// An end `wire` leaves on a port another wire continues from is where
+    /// that one lands.
     pub ends: [End<'d>; 2],
+    /// Every wire segment the conductor is declared as, from the first of
+    /// `ends` to the second: one, unless boundary wires continue it.
+    pub declarations: Vec<Declaration<'d>>,
+    /// The ports the declarations meet at, in the same order: each one's
+    /// instance is the component whose boundary the conductor passes.
+    pub through: Vec<PortEnd<'d>>,
+}
+
+impl<'d> Conductor<'d> {
+    /// The declaration that lands on each of [`Conductor::ends`].
+    pub(super) fn landing(&self) -> [Option<&Declaration<'d>>; 2] {
+        [self.declarations.first(), self.declarations.last()]
+    }
+
+    /// The declarations joined to the governing one, in order.
+    pub fn joined(&self) -> impl Iterator<Item = &Declaration<'d>> {
+        self.declarations
+            .iter()
+            .filter(|declared| !std::ptr::eq(declared.wire, self.wire))
+    }
+}
+
+/// One wire segment as a component's body declares it.
+#[derive(Debug, Clone, Copy)]
+pub struct Declaration<'d> {
+    /// The instance whose body declares the wire.
+    pub owner: &'d Instance,
+    /// The cable the wire runs in; `None` for a loose one.
+    pub cable: Option<Cable<'d>>,
+    /// The wire.
+    pub wire: &'d Wire,
+    /// Which segment of the wire it is.
+    pub segment: WireSegment<'d>,
+    /// The segment's two ends, resolved, as the wire lists them.
+    pub ends: [End<'d>; 2],
+    /// The segment's own length.
+    pub length: RowLength,
+    /// Whether the wire continues one of the component its owner is placed
+    /// in, rather than being declared in its own right. Its length is then
+    /// not the conductor's.
+    pub continuation: bool,
 }
 
 /// One cable screen: what it screens and where its drain lands.
@@ -308,14 +485,16 @@ impl<'d> Drain<'d> {
 /// Where one end of a conductor, or of a drain, lands.
 #[derive(Debug, Clone, Copy)]
 pub enum End<'d> {
-    /// A port of a component placed in the owner — a child instance, or an
+    /// A port of a component placed beside the wire — a child instance, or an
     /// inline connector (whose instance carries `inline`; the IR does not
     /// say which housing half a conductor is crimped into).
     Port(PortEnd<'d>),
-    /// The owner's own port: the end where the conductor leaves the owning
-    /// component, carried on by a wire of the component it is placed in.
+    /// The own port of the component whose wire ends there, reached from
+    /// inside: a real termination when the port is on a connector. On none,
+    /// it is where the conductor leaves the component and the list cannot
+    /// say what carries it on: several wires meet there, or none does.
     Boundary(PortEnd<'d>),
-    /// One of the owner's splices.
+    /// A splice of the component whose wire ends there.
     Splice(SpliceEnd<'d>),
     /// An end the design does not resolve, as written. Only a design with
     /// errors has one; a checked design never does.
@@ -380,7 +559,7 @@ impl fmt::Display for End<'_> {
 #[derive(Debug, Clone, Copy)]
 pub struct PortEnd<'d> {
     /// The instance the port is on: a placed component, an inline
-    /// connector, or the owner itself for a [`End::Boundary`].
+    /// connector, or the wire's own component for a [`End::Boundary`].
     pub instance: &'d Instance,
     /// The port: its name, label, connector and pins.
     pub port: &'d Port,
@@ -426,7 +605,8 @@ pub enum Contact<'d> {
 /// An end on a splice: the instance that declares it, and the splice.
 #[derive(Debug, Clone, Copy)]
 pub struct SpliceEnd<'d> {
-    /// The instance whose body declares the splice: the row's owner.
+    /// The instance whose body declares the splice, and the wire that ends
+    /// on it.
     pub owner: &'d Instance,
     /// The splice: its name, label and part.
     pub splice: &'d Splice,
@@ -859,7 +1039,7 @@ component Loom {
     }
 
     #[test]
-    fn a_nested_components_own_wires_end_on_its_boundary() {
+    fn a_nested_components_own_wire_continues_or_ends_at_its_boundary() {
         let design = design(&format!(
             "{USES}component Car {{ ecu: Ecu; loom: Loom;\n\
              wire red 1 [ecu.pwr, loom.feed]; }}\n"
@@ -867,20 +1047,22 @@ component Loom {
         let list = WireList::from(&design);
         let rows: Vec<_> = list.conductors().collect();
         let owners: Vec<&InstancePath> = rows.iter().map(|(row, _)| &row.owner.path).collect();
-        assert_eq!(owners, [&path("Car"), &path("Car.loom"), &path("Car.loom")]);
+        assert_eq!(owners, [&path("Car"), &path("Car.loom")]);
 
-        // The car's wire lands on the loom's port from outside…
-        let (_, wire_in) = rows[0];
-        assert!(matches!(wire_in.ends[1], End::Port(_)));
-        assert_eq!(on_port(&wire_in.ends[1]).0, &path("Car.loom"));
-        // …and the loom's own wires leave from it, named as its body names
-        // them: the connectorless `feed`, and `out` on its own connector.
-        let (_, feed) = rows[1];
-        assert!(matches!(feed.ends[0], End::Boundary(_)));
-        assert_eq!(feed.segment.ends[0], &WireEnd::Own(PortName::from("feed")));
-        assert_eq!(on_port(&feed.ends[0]).2, Contact::Connectorless);
-        let (_, out) = rows[2];
+        // The car's wire goes on past the connectorless `feed`…
+        let (_, feed) = rows[0];
+        assert!(matches!(feed.ends[1], End::Port(_)));
+        assert_eq!(on_port(&feed.ends[1]).0, &path("Car.loom.lamp"));
+        let [at] = &feed.through[..] else {
+            panic!("through one port");
+        };
+        assert_eq!(at.port.name.as_str(), "feed");
+        assert_eq!(at.contact(), Contact::Connectorless);
+        assert_eq!(feed.declarations.len(), 2);
+        // …while the loom's wire on its own connector ends there.
+        let (_, out) = rows[1];
         assert!(matches!(out.ends[0], End::Boundary(_)));
+        assert_eq!(out.segment.ends[0], &WireEnd::Own(PortName::from("out")));
         assert_eq!(
             contact_pins(on_port(&out.ends[0]).2),
             Some(pins(&ConnectorName::from("x9"), &[1]))
@@ -922,12 +1104,11 @@ component Loom {
         assert_eq!(
             ends,
             [
-                "Car.loom.feed",
+                // The loom's own wire carries the conductor on from `feed`.
+                "Car.loom.lamp.pwr",
                 "Car.sp",
                 "Car.sp",
                 "Car.loom.out",
-                "Car.loom.feed",
-                "Car.loom.lamp.pwr",
                 "Car.loom.out",
                 "Car.loom.lamp.gnd",
             ]

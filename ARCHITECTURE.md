@@ -1145,10 +1145,11 @@ a splice's path with what its net joins beyond it, named from the splice's
 component and collapsed to `+N more`, then the bare splice. A
 `FarEnd::Boundary` on one of its component's connectors reads like any
 port (a real termination on a pin); one on no connector is where the
-conductor leaves its component for the parent's wire to carry on, so it
+conductor leaves its component and the wire list could not tell what
+carries it on (it joins the wires it can, so an ordinary wire-through
+reads as the pin it ends on), so it
 is marked, `→ Vehicle.loom.out (leaves Loom)`, falling back to
-`→ out (leaves Loom)` — never shown as an ordinary destination. Where
-it continues is not followed (the export's wire list has it). The swatch
+`→ out (leaves Loom)` — never shown as an ordinary destination. The swatch
 (`swatch`) is painted as the harness paints a strand — `WireColor::css`
 for the base, `WireColor::tracer` as a stripe — with the authored colour
 as `data-color` in every mode; it is a `<path>`, since `.pinout rect`
@@ -1196,13 +1197,15 @@ is `export::records` (below), and the IR is not a wire format.
 - **Wire list (`export::WireList`, `From<&Design>`)** — the cut list.
   One `export::Row` per physical conductor: each `Wire::segments()` run
   of each wire, so a rail of four ends is three rows and two wires into
-  one cavity (a double crimp) are two. A cable screen is a row too, of
+  one cavity (a double crimp) are two. A wire and the boundary wires that
+  continue it are one row (Joining, below). A cable screen is a row too, of
   the other `RowKind`: `RowKind::Conductor(Conductor)` (the `Wire`, its
   `WireSegment` and two resolved ends) or `RowKind::Shield(ShieldRun)`
   (what it screens, the `ir::Shield`, and its `Drain` — `NoPin`, `Single`
   or `Both`, the shape of `ShieldTermination`) — so a drain lands on a pin
   like a conductor does and a pin table built from the list sees it.
-  Every row has its `owner` (the instance whose body declares it), its
+  Every row has its `owner` (the instance whose body declares it, the
+  governing wire's for a joined conductor), its
   `Cable` (designator and `CableMeta`) when it runs in one, and the
   length it stands for, an `export::RowLength`: `Own(Length)` for a
   two-ended conductor (`Instance::effective_length`) or a screen (its
@@ -1215,8 +1218,10 @@ is `export::records` (below), and the IR is not a wire format.
   (the summed `Length`, which adds exactly, and how many conductors have
   none); screens are not counted.
   An `export::End` is typed: `Port` (a port of an instance placed in the
-  owner, inline connectors included), `Boundary` (the owner's own port,
-  where the conductor leaves it), `Splice` (one of the owner's), or
+  owner, inline connectors included), `Boundary` (the own port of
+  the component whose wire ends there, reached from inside: on a
+  connector a real termination, on none a conductor nothing could be
+  joined to), `Splice`, or
   `Unresolved` (only in a design with errors, so no row is ever dropped).
   A port end (`PortEnd`: instance and `ir::Port`) says where it is
   crimped through `PortEnd::contact()`: `Contact::Connector { designator,
@@ -1230,6 +1235,35 @@ is `export::records` (below), and the IR is not a wire format.
   within an instance its wires come in declaration order, then its
   cables' screens in cable order (overall before a pair's). Nothing in it
   iterates a hash map, so the order is the source's.
+- **Joining (`export/join.rs`)** — the wire-through pattern
+  (`wire orange 50 [hv_pos, pack.hv_pos]` on a connectorless `hv_pos`)
+  leaves the IR with two wires for one conductor, and the IR keeps both:
+  the renderers draw each in its own component. `Joints` links them for
+  the wire list, so everything built from it sees one conductor. Its
+  input is every segment as an `export::Declaration` (owner, cable, wire,
+  segment, ends, length), in IR order, so a component's before those of
+  what it places. Two segment ends are linked at a connectorless port
+  when exactly one lands on it from inside (`End::Boundary`) and exactly
+  one from outside (`End::Port`), no drain lands there, and the inner
+  segment is loose: a cable's conductor is bought with its cable, so it
+  is never a continuation, while a loose wire may continue one. A segment
+  linked from inside is a *continuation*, any other a *run*. A
+  continuation at both its ends (straight through its component) links two
+  runs, which happens only when they are `alike` (loose, two-ended, equal
+  colour, gauge, `type` and `part`); else both its links are undone. Links
+  that close a loop are undone too, so every path has two ends and the
+  walk terminates. Each path is one `Conductor`, at the place and in the
+  direction of its first segment in IR order — a run of the outermost
+  component, which governs it: `Conductor.wire`, the row's `owner` and
+  `cable`. `Conductor.ends` are the path's; `declarations` has every
+  segment in order and `through` the ports between them, so each declared
+  segment is in exactly one row. The length is the one run's
+  (`RowLength::of_runs`), or the sum of several, unset unless each has
+  one; a continuation's own is never added or substituted. A rail segment
+  that is a continuation loses its row, so the rail's `first` moves to
+  its first segment that is a run. `Row::differences()` lists what the
+  other declarations say that the row does not (`export::Difference`,
+  `DeclaredValue`), which the exports print: no diagnostic reports it.
 - **Pin tables (`export::PinTables`, `From<&Design>`)** — the crimp
   sheet, built from the wire list: every conductor end and drain end the
   list lands on a connector pin is entered in that pin's cavity. One
@@ -1265,12 +1299,16 @@ is `export::records` (below), and the IR is not a wire format.
   the conductor: `Port` (its `contact()` says pin or connectorless),
   `Boundary`, `Unresolved`, or `Splice(FarSplice)` — the splice and, as
   `SplicedEnd`s (end and wire), every other end its `Instance::splice_net`
-  joins, linked splices followed and the conductor's own end left out.
+  joins, linked splices followed and the conductor's own end left out;
+  each of the net's wires is looked up as the joined conductor it is part
+  of, so an end is a real termination, and one that runs to a splice of
+  another component brings that splice's net in.
   Each entry carries an `export::HalfFit`. The IR does not record which
   half of an inline connector a conductor is crimped into; the harness
   views say it, by `ir::HarnessScope`, the scoping rule the harness
   renderer draws by: an end on an inline goes to the half the harness
-  views of its owner's component draw it into (`Assigned`, and absent
+  views of the component that declares the wire landing there (for a
+  joined conductor not always the row's owner) draw it into (`Assigned`, and absent
   from the other half's table) when they draw it into exactly one; when
   none draws it, or views draw it into each half, it is listed under both
   halves as `Undetermined`, never guessed or dropped. The rule is the
@@ -1302,10 +1340,11 @@ is `export::records` (below), and the IR is not a wire format.
   bits), `type` and `part`; its `length()` collects the rows'
   `RowLength`s into an `export::Copper` (`FromIterator<RowLength>`, which
   `WireList::copper` uses too), so a rail counts once; its `boundary()`
-  counts the rows with an `End::Boundary` end on a `Contact::Connectorless`
-  port — a wire-through continuation of the parent's conductor, kept in
-  the quantity but flagged (a boundary port on the owner's own connector
-  is a real termination). `ComponentLine`
+  counts the rows left with an `End::Boundary` end on a
+  `Contact::Connectorless` port — not joined, so perhaps counted twice, or
+  open (a boundary port on a component's own connector
+  is a real termination) — and its `differing()` those whose
+  `Row::differences()` touch what is bought. `ComponentLine`
   reads the instances, keyed by `PartMeta.number`, else by type; the
   root, inline instances and, without a part number, assemblies
   (`Instance::is_assembly`: children and no port or connector of its own)
@@ -1315,7 +1354,11 @@ is `export::records` (below), and the IR is not a wire format.
   place of a part); `Line::length()` is the `Copper` of a cable or wire
   line, whose `unmeasured` says what its total leaves out. Contacts,
   terminals and seals are not in the model, so not in the BOM; a screen
-  is part of its cable.
+  is part of its cable. Nor is there a marker for a sub-assembly bought
+  complete: what is inside a numbered component is always listed, and a
+  container with ports of its own and no number is an unspecified
+  component. Decided 2026-12 to document that (README) rather than guess;
+  a marker is new syntax.
 - **Wire format (`export/records/`)** — what `wirebug export` prints and
   `render --embed` writes. Each table becomes record types private to the
   module, built from the models (`WireSheet` from a `WireList`,
@@ -1338,8 +1381,9 @@ is `export::records` (below), and the IR is not a wire format.
   (the IR's `twisted_group` + 1). The columns are a public interface and
   are listed in README's "Exporting build tables"; a change to one's
   name, place or meaning raises `FORMAT_VERSION` once the table has been
-  released; a new table does not (adding the BOM left it at 1), and nor
-  did the BOM's `boundary` column, added before the table was released. A new table is a new `Table` variant, a
+  released; a new table or column does not. It is 2 since boundary wires
+  are joined, which changed what a wire-list row, a far end and a BOM wire
+  line's `quantity` and `boundary` mean. A new table is a new `Table` variant, a
   `Sheet` impl and an `EmbedExports` field.
 
 ## DSL validation (`check`)
@@ -1768,13 +1812,15 @@ src/
 │  # ── build tables derived from ir::Design (no rendering) ──
 ├── export/
 │   ├── mod.rs       # re-exports the table models and Export
-│   ├── wires.rs     # WireList: one Row per conductor segment and per screen
+│   ├── wires.rs     # WireList: one Row per physical conductor and per screen
+│   ├── join.rs      # Joints: a boundary wire and the one it continues as one conductor
 │   ├── pins.rs      # PinTables: one PinTable per connector (per inline half),
 │   │                #   one Cavity per pin + unpinned ports, built from the WireList
 │   ├── bom.rs       # Bom: one Line per thing to buy, per placement, grouped by part
 │   └── records/     # the wire format: Export (Table × Format → text), Exported
 │       ├── mod.rs       # Table, Format, Export, the JSON Document, CSV writing
 │       ├── ends.rs      # EndRecord: an end as both tables write it
+│       ├── joined.rs    # DifferenceRecord: what joined wires declare otherwise
 │       ├── wires.rs     # WireSheet: the wire list's records and columns
 │       ├── connectors.rs# ConnectorSheet: the pin tables' records and columns
 │       └── bom.rs       # BomSheet: the bill of materials' records and columns

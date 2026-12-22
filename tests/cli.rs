@@ -2372,6 +2372,7 @@ fn render_refuses_a_project_with_syntax_errors() {
 const WIRE_LIST_ROOT: &str = "tests/fixtures/wire_list_project";
 const PIN_TABLE_ROOT: &str = "tests/fixtures/pin_table_project";
 const BOM_ROOT: &str = "tests/fixtures/bom_project";
+const BOUNDARY_ROOT: &str = "tests/fixtures/boundary_wires_project";
 
 /// Run `wirebug export <args>`, returning (success, stdout, stderr).
 fn export(args: &[&str]) -> (bool, String, String) {
@@ -2395,11 +2396,13 @@ fn export_wires_prints_the_wire_list_as_csv_on_stdout() {
     let mut lines = stdout.lines();
     let header = lines.next().expect("a header");
     assert!(header.starts_with("kind,owner,cable,"), "{header}");
-    assert!(header.ends_with(",length_m,rail_length_m,rail_segment"));
-    // 16 conductors (a rail of four ends is three), two screens, and the
-    // sub-loom's wire once per placement.
+    assert!(
+        header.ends_with(",length_m,rail_length_m,rail_segment,through,joined_owners,differences")
+    );
+    // 15 conductors (a rail of four ends is three), two of them carried on
+    // by a sub-loom's own wire, and two screens.
     let rows: Vec<&str> = lines.collect();
-    assert_eq!(rows.len(), 19, "{stdout}");
+    assert_eq!(rows.len(), 17, "{stdout}");
     assert_eq!(rows.iter().filter(|r| r.starts_with("shield,")).count(), 2);
     // Nothing but the table on stdout; a clean project says nothing.
     assert!(stderr.is_empty(), "{stderr}");
@@ -2438,7 +2441,7 @@ fn export_json_carries_the_format_version_and_the_project() {
         assert!(ok, "{stderr}");
         let document: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
         assert_eq!(document["table"], table);
-        assert_eq!(document["format_version"], 1);
+        assert_eq!(document["format_version"], 2);
         assert!(document["project"]["name"].is_string());
         assert_eq!(
             document["generator"],
@@ -2457,7 +2460,7 @@ fn export_out_writes_the_file_and_prints_a_summary_instead() {
     assert!(stdout.is_empty(), "{stdout}");
     assert_eq!(
         stderr.trim_end(),
-        format!("exported 19 wire-list row(s) as csv to {}", path.display())
+        format!("exported 17 wire-list row(s) as csv to {}", path.display())
     );
     let written = std::fs::read_to_string(&path).expect("written");
     let (_, printed, _) = export(&["wires", WIRE_LIST_ROOT]);
@@ -2534,6 +2537,52 @@ fn export_help_lists_its_tables_and_flags() {
 }
 
 #[test]
+fn export_wires_says_what_a_joined_conductor_is_declared_as() {
+    let (ok, stdout, stderr) = export(&["wires", BOUNDARY_ROOT]);
+    assert!(ok, "{stderr}");
+    let fan = stdout
+        .lines()
+        .find(|row| row.contains(",FAN,"))
+        .expect("the fan's conductor");
+    assert!(
+        fan.ends_with(
+            ",1,,,Vehicle.fuses.fan,Vehicle.fuses,\
+             Vehicle.fuses gauge_mm2=4;Vehicle.fuses part=W-RD-4"
+        ),
+        "{fan}"
+    );
+
+    let (ok, stdout, stderr) = export(&["wires", BOUNDARY_ROOT, "--format", "json"]);
+    assert!(ok, "{stderr}");
+    let document: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let fan = document["rows"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["label"] == "FAN"))
+        .expect("the fan's conductor");
+    assert_eq!(fan["through"], serde_json::json!(["Vehicle.fuses.fan"]));
+    assert_eq!(fan["joined_owners"], serde_json::json!(["Vehicle.fuses"]));
+    assert_eq!(
+        fan["differences"],
+        serde_json::json!([
+            { "owner": "Vehicle.fuses", "column": "gauge_mm2", "value": "4" },
+            { "owner": "Vehicle.fuses", "column": "part", "value": "W-RD-4" },
+        ])
+    );
+
+    // The crimp sheet carries the same warning on both ends.
+    let (ok, stdout, stderr) = export(&["connectors", BOUNDARY_ROOT]);
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|row| row.ends_with(",Vehicle.fuses gauge_mm2=4;Vehicle.fuses part=W-RD-4"))
+            .count(),
+        2,
+        "{stdout}"
+    );
+}
+
+#[test]
 fn export_bom_prints_a_row_per_thing_to_buy_with_its_quantity() {
     let (ok, stdout, stderr) = export(&["bom", BOM_ROOT]);
     assert!(ok, "{stderr}");
@@ -2543,7 +2592,7 @@ fn export_bom_prints_a_row_per_thing_to_buy_with_its_quantity() {
         lines.next(),
         Some(
             "kind,specified,part,type,label,description,manufacturer,rating,\
-             color,color_code,gauge_mm2,quantity,total_length_m,unmeasured,boundary,where"
+             color,color_code,gauge_mm2,quantity,total_length_m,unmeasured,boundary,where,differing"
         )
     );
     let rows: Vec<&str> = lines.collect();
@@ -2557,9 +2606,8 @@ fn export_bom_prints_a_row_per_thing_to_buy_with_its_quantity() {
         // Two cables of one type: the one with a length in the total, the
         // other counted as unmeasured.
         "cable,true,,2x0.5 TP,,,,,,,,2,3,1,,Vehicle.can1;Vehicle.can2",
-        // One of the nine conductors continues the vehicle's wire at the
-        // pod's connectorless boundary port.
-        "wire,false,,,,,,,red,RD,1,9,6.5,2,1,",
+        // The pod's own wire continues the vehicle's: one conductor.
+        "wire,false,,,,,,,red,RD,1,8,6.5,1,0,,0",
         "component,false,,Switch,,,,,,,,1,,,,Vehicle.sw",
         "splice,true,D-436,,,Solder sleeve,,,,,,3,,,,Vehicle.sp_gnd;Vehicle.front.sp_bar;Vehicle.rear.sp_bar",
     ] {
@@ -2596,7 +2644,8 @@ fn export_bom_as_json_flags_the_unspecified_and_lists_the_placements() {
         .iter()
         .find(|line| line["kind"] == "wire" && line["color_code"] == "RD")
         .expect("the red wire's line");
-    assert_eq!(red["boundary"], 1);
+    assert_eq!(red["boundary"], 0);
+    assert_eq!(red["differing"], 0);
 }
 
 #[test]

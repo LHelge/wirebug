@@ -11,7 +11,9 @@ use wirebug::check_project;
 use wirebug::dsl::ir::{
     ConnectorName, Design, InstanceName, InstancePath, Length, LengthUnit, Pin, Screened,
 };
-use wirebug::export::{Contact, Copper, Drain, End, Row, RowKind, RowLength, WireList};
+use wirebug::export::{
+    Contact, Copper, DeclaredValue, Drain, End, Row, RowKind, RowLength, WireList,
+};
 
 fn checked_design() -> Design {
     let main =
@@ -112,8 +114,7 @@ fn rows_are_listed_per_owner_in_source_order() {
     let mut expected: Vec<(String, bool)> = Vec::new();
     expected.extend(std::iter::repeat_n(("Vehicle".to_string(), false), 15));
     expected.extend(std::iter::repeat_n(("Vehicle".to_string(), true), 2));
-    expected.push(("Vehicle.front".to_string(), false));
-    expected.push(("Vehicle.rear".to_string(), false));
+    // The looms' own wires carry on the vehicle's: no rows of their own.
     assert_eq!(owners, expected);
 
     // Built again, from a design checked again, the list is the same.
@@ -131,7 +132,6 @@ fn rows_are_listed_per_owner_in_source_order() {
 fn every_end_of_the_root_resolves_to_what_it_lands_on() {
     let design = checked_design();
     let list = WireList::from(&design);
-    let feed = |loom: &str| At::Connectorless(path(loom), "feed".to_string());
     assert_eq!(
         conductors_of(&list, "Vehicle"),
         [
@@ -191,8 +191,15 @@ fn every_end_of_the_root_resolves_to_what_it_lands_on() {
                 At::Splice(path("Vehicle"), "sp_gnd".to_string()),
                 pin("Vehicle.ic", "gnd", &[2]),
             ],
-            [pin("Vehicle.bcm", "out", &[9]), feed("Vehicle.front")],
-            [pin("Vehicle.node", "out", &[9]), feed("Vehicle.rear")],
+            // Through each loom's `feed`, to its lamp.
+            [
+                pin("Vehicle.bcm", "out", &[9]),
+                pin("Vehicle.front.lamp", "pwr", &[1])
+            ],
+            [
+                pin("Vehicle.node", "out", &[9]),
+                pin("Vehicle.rear.lamp", "pwr", &[1])
+            ],
         ]
     );
 }
@@ -280,37 +287,39 @@ fn cable_screens_are_rows_of_their_own() {
 }
 
 #[test]
-fn a_loom_placed_twice_lists_its_own_wire_once_per_placement() {
+fn a_loom_placed_twice_carries_on_one_conductor_per_placement() {
     let design = checked_design();
     let list = WireList::from(&design);
     for loom in ["Vehicle.front", "Vehicle.rear"] {
-        assert_eq!(
-            conductors_of(&list, loom),
-            [[
-                At::Boundary(path(loom), "feed".to_string()),
-                pin(&format!("{loom}.lamp"), "pwr", &[1]),
-            ]],
-            "{loom}"
-        );
+        assert!(conductors_of(&list, loom).is_empty(), "{loom}");
+        let (row, conductor) = list
+            .conductors()
+            .find(|(_, c)| c.through.iter().any(|at| at.instance.path == path(loom)))
+            .expect("the conductor into the loom");
+        let joined: Vec<_> = conductor
+            .joined()
+            .map(|d| (&d.owner.path, d.length))
+            .collect();
+        assert_eq!(joined, [(&path(loom), own(0.5))]);
+        // The vehicle's wire sets no length, and the loom's is kept apart.
+        assert_eq!(row.length, RowLength::Unset);
+        let differences: Vec<DeclaredValue> =
+            row.differences().into_iter().map(|d| d.value).collect();
+        assert_eq!(differences, [DeclaredValue::Length(metres(0.5))]);
     }
-    let lengths: Vec<_> = list
-        .conductors()
-        .filter(|(row, _)| row.owner.path != path("Vehicle"))
-        .map(|(row, _)| row.length)
-        .collect();
-    assert_eq!(lengths, [own(0.5), own(0.5)]);
 }
 
 #[test]
 fn the_copper_total_counts_each_rail_once() {
     let design = checked_design();
     let list = WireList::from(&design);
-    // The 4 m rail once, the CAN pair's 2.15 m and 2 m, the 0.8 m feed and
-    // the two looms' 0.5 m each; nine conductors have no length.
+    // The 4 m rail once, the CAN pair's 2.15 m and 2 m, and the 0.8 m feed;
+    // nine conductors have no length, the two into the looms among them:
+    // the looms' 0.5 m is not the whole conductor's.
     assert_eq!(
         list.copper(),
         Copper {
-            length: Some(metres(9.95)),
+            length: Some(metres(8.95)),
             unmeasured: 9,
         }
     );
