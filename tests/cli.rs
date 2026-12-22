@@ -1152,6 +1152,26 @@ fn check_strict_fails_on_a_duplicate_view_title() {
         ));
 }
 
+const DUPLICATE_NAMES_ROOT: &str = "tests/fixtures/duplicate_names_project";
+
+#[test]
+fn check_shows_both_declarations_of_a_name_repeated_in_another_file() {
+    let output = Command::cargo_bin("wirebug")
+        .expect("binary present")
+        .args(["check", DUPLICATE_NAMES_ROOT])
+        .env_remove("FORCE_COLOR")
+        .assert()
+        .failure()
+        .get_output()
+        .stderr
+        .clone();
+    let here = std::env::current_dir().expect("the package's directory");
+    let report = String::from_utf8(output)
+        .expect("utf-8")
+        .replace(&format!("{}/", here.display()), "");
+    insta::assert_snapshot!("duplicate_names", report);
+}
+
 const PART_DATA_ERRORS_ROOT: &str = "tests/fixtures/part_data_errors_project";
 
 #[test]

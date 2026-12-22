@@ -1,0 +1,5 @@
+[project]
+name = "duplicate-names-project"
+version = "0.1.0"
+description = "Check fixture: names declared twice, the two declarations in different files"
+revision = "fixture"

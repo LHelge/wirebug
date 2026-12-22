@@ -148,6 +148,7 @@ pub enum Problem {
     },
 
     /// Two connector types share a name in one file's connector-type scope.
+    /// The first is a label in the repeat's file, else a related note.
     #[error("duplicate connector type `{name}`")]
     #[diagnostic(code(wirebug::duplicate_connector_type))]
     DuplicateConnectorType {
@@ -157,10 +158,13 @@ pub enum Problem {
         #[label("redefined here")]
         at: SourceSpan,
         #[label("first defined here")]
-        first: SourceSpan,
+        first: Option<SourceSpan>,
+        #[related]
+        first_elsewhere: Vec<FirstDeclaration>,
     },
 
-    /// Two component types share a name in one file's scope.
+    /// Two component types share a name in one file's scope. The first is a
+    /// label in the repeat's file, else a related note.
     #[error("duplicate component type `{name}`")]
     #[diagnostic(code(wirebug::duplicate_type))]
     DuplicateType {
@@ -170,7 +174,9 @@ pub enum Problem {
         #[label("redefined here")]
         at: SourceSpan,
         #[label("first defined here")]
-        first: SourceSpan,
+        first: Option<SourceSpan>,
+        #[related]
+        first_elsewhere: Vec<FirstDeclaration>,
     },
 
     /// `extend <name>` merged into no `component <name>`: none is
@@ -238,7 +244,8 @@ pub enum Problem {
         first: SourceSpan,
     },
 
-    /// Two instances in one component share a name.
+    /// Two instances in one component share a name. The first is a label in
+    /// the repeat's file, else (another `extend` fragment's) a related note.
     #[error("duplicate instance name `{name}`")]
     #[diagnostic(code(wirebug::duplicate_instance))]
     DuplicateInstance {
@@ -248,11 +255,14 @@ pub enum Problem {
         #[label("reused here")]
         at: SourceSpan,
         #[label("first used here")]
-        first: SourceSpan,
+        first: Option<SourceSpan>,
+        #[related]
+        first_elsewhere: Vec<FirstDeclaration>,
     },
 
     /// Two ports in one component share a name (connectors are not
-    /// namespaces — port names are unique across the whole component).
+    /// namespaces — port names are unique across the whole component). The
+    /// first is a label in the repeat's file, else a related note.
     #[error("duplicate port name `{name}`")]
     #[diagnostic(
         code(wirebug::duplicate_port),
@@ -265,7 +275,9 @@ pub enum Problem {
         #[label("redeclared here")]
         at: SourceSpan,
         #[label("first declared here")]
-        first: SourceSpan,
+        first: Option<SourceSpan>,
+        #[related]
+        first_elsewhere: Vec<FirstDeclaration>,
     },
 
     /// A splice shares its name with another declaration of its component.
@@ -1328,6 +1340,56 @@ pub struct FirstViewTitle {
     pub src: NamedSource<String>,
     #[label("first titled here")]
     pub at: SourceSpan,
+}
+
+/// The first declaration of a name declared twice, attached to the
+/// repeat's problem ([`Problem::DuplicateInstance`] and the like) as a
+/// related note when it is in another file than the repeat: a miette
+/// diagnostic carries one source file. In the repeat's file it is a second
+/// label instead.
+#[derive(Debug, Error, Diagnostic)]
+#[error("{what} `{name}` {}", what.first_label())]
+#[diagnostic(severity(Advice))]
+pub struct FirstDeclaration {
+    pub what: DeclaredName,
+    pub name: String,
+    #[source_code]
+    pub src: NamedSource<String>,
+    #[label("{}", what.first_label())]
+    pub at: SourceSpan,
+}
+
+/// What a name declared twice names ([`FirstDeclaration`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredName {
+    /// An instance or an inline connector, which share one namespace.
+    Instance,
+    Port,
+    ComponentType,
+    ConnectorType,
+}
+
+impl DeclaredName {
+    /// The label on the first declaration, the same words whether it is in
+    /// the repeat's file or in another.
+    fn first_label(self) -> &'static str {
+        match self {
+            DeclaredName::Instance => "first used here",
+            DeclaredName::Port => "first declared here",
+            DeclaredName::ComponentType | DeclaredName::ConnectorType => "first defined here",
+        }
+    }
+}
+
+impl std::fmt::Display for DeclaredName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DeclaredName::Instance => "instance name",
+            DeclaredName::Port => "port name",
+            DeclaredName::ComponentType => "component type",
+            DeclaredName::ConnectorType => "connector type",
+        })
+    }
 }
 
 /// The declaration a splice shares its name with, attached to

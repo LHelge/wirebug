@@ -1,0 +1,20 @@
+// Each name below is declared twice, and the two declarations are in
+// different files: the instance `horn` and the port `gnd` here and in the
+// `loom.wb` fragment, the component `Lamp` and the connector type `Plug`
+// in the two files under `components/` that define both. `check` reports
+// each repeat in its file, and the first declaration in its own.
+use Lamp from "components/lamp.wb";
+use Lamp from "components/spare.wb";
+use Plug from "components/lamp.wb";
+use Plug from "components/spare.wb";
+fragment "loom.wb";
+
+component Vehicle {
+    pub port gnd "GND";
+
+    horn: Lamp "Horn";
+
+    connector j1: Plug {
+        port feed "FEED" pin 1;
+    }
+}
