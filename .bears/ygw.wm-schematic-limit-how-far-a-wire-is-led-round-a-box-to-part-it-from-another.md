@@ -1,10 +1,10 @@
 ---
-id: kvw
+id: ygw.wm
 title: "Schematic: limit how far a wire is led round a box to part it from another"
 status: open
 priority: P2
 created: "2026-12-22T17:20:22.030900962Z"
-updated: "2026-12-22T17:20:22.030900962Z"
+updated: "2026-12-22T18:40:30.118333367Z"
 tags:
   - render
   - schematic
