@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use crate::dsl::ast::{self, Member};
 use crate::dsl::diagnostics::Problem;
-use crate::dsl::ir::{ConnectorName, InstanceName, PortName, SpliceName};
-use crate::dsl::span::{FileId, Span};
+use crate::dsl::ir::{CableName, ConnectorName, InstanceName, PortName, SpliceName};
+use crate::dsl::span::{FileId, Span, Spanned};
 
 use super::{ConnectorTypeId, DefId, InlineFacts, InstFacts, PortFacts, Resolver};
 
@@ -54,6 +54,14 @@ impl<'a> Resolver<'a> {
             .fragments(d)
             .into_iter()
             .find_map(|f| self.defs[f].splices.get(name).copied())
+    }
+
+    /// Find a cable by name across every fragment of `d`'s merged component.
+    pub(super) fn lookup_cable(&self, d: DefId, name: &CableName) -> Option<&'a ast::Cable> {
+        self.groups
+            .fragments(d)
+            .into_iter()
+            .find_map(|f| self.defs[f].cable(name))
     }
 
     pub(super) fn resolve_instances(&mut self, envs: &[HashMap<String, DefId>]) {
@@ -279,50 +287,62 @@ impl<'a> Resolver<'a> {
                     }),
                 }
             }
-            Some(inst) => {
-                let iname = inst.node.as_str();
-                let Some(facts) = self.lookup_instance(d, &InstanceName::from(iname)) else {
-                    // Not an instance — an inline connector, perhaps. Its
-                    // ports are addressable regardless of `pub`.
-                    if let Some(inline) = self.lookup_inline(d, &InstanceName::from(iname)) {
-                        return if inline.ports.contains_key(&PortName::from(port)) {
-                            None
-                        } else {
-                            Some(Problem::UnknownPort {
-                                port: port.to_string(),
-                                on: format!(" on inline `{iname}`"),
-                                help: None,
-                                src: self.project.source(file),
-                                at: ep.port.span.into(),
-                            })
-                        };
-                    }
-                    return Some(Problem::UnknownInstance {
-                        name: iname.to_string(),
-                        src: self.project.source(file),
-                        at: inst.span.into(),
-                    });
-                };
-                let tid = facts.type_id?; // undefined type already reported
-                match self.defs[tid].ports.get(&PortName::from(port)) {
-                    None => Some(Problem::UnknownPort {
+            Some(inst) => self.check_child_port(d, inst, &ep.port, file),
+        }
+    }
+
+    /// Check `inst.port`, written in `file`, against `d`'s merged component:
+    /// a `pub` port of an instance, or any port of an inline connector.
+    pub(super) fn check_child_port(
+        &self,
+        d: DefId,
+        inst: &Spanned<ast::Ident>,
+        port: &Spanned<ast::Ident>,
+        file: FileId,
+    ) -> Option<Problem> {
+        let iname = inst.node.as_str();
+        let at = port.span;
+        let port = port.node.as_str();
+        let Some(facts) = self.lookup_instance(d, &InstanceName::from(iname)) else {
+            // Not an instance — an inline connector, perhaps. Its
+            // ports are addressable regardless of `pub`.
+            if let Some(inline) = self.lookup_inline(d, &InstanceName::from(iname)) {
+                return if inline.ports.contains_key(&PortName::from(port)) {
+                    None
+                } else {
+                    Some(Problem::UnknownPort {
                         port: port.to_string(),
-                        on: format!(" on `{}`", self.defs[tid].name),
+                        on: format!(" on inline `{iname}`"),
                         help: None,
                         src: self.project.source(file),
-                        at: ep.port.span.into(),
-                    }),
-                    Some(facts) if facts.visibility != ast::Visibility::Public => {
-                        Some(Problem::PrivatePort {
-                            port: port.to_string(),
-                            ty: self.defs[tid].name.to_string(),
-                            src: self.project.source(file),
-                            at: ep.port.span.into(),
-                        })
-                    }
-                    Some(_) => None,
-                }
+                        at: at.into(),
+                    })
+                };
             }
+            return Some(Problem::UnknownInstance {
+                name: iname.to_string(),
+                src: self.project.source(file),
+                at: inst.span.into(),
+            });
+        };
+        let tid = facts.type_id?; // undefined type already reported
+        match self.defs[tid].ports.get(&PortName::from(port)) {
+            None => Some(Problem::UnknownPort {
+                port: port.to_string(),
+                on: format!(" on `{}`", self.defs[tid].name),
+                help: None,
+                src: self.project.source(file),
+                at: at.into(),
+            }),
+            Some(facts) if facts.visibility != ast::Visibility::Public => {
+                Some(Problem::PrivatePort {
+                    port: port.to_string(),
+                    ty: self.defs[tid].name.to_string(),
+                    src: self.project.source(file),
+                    at: at.into(),
+                })
+            }
+            Some(_) => None,
         }
     }
 }

@@ -27,8 +27,8 @@ view pinout "Lamp pinout" for Lamp {
 other kind is `unknown_view_kind`. Titles are unique across the project
 (`duplicate_view_title`, a warning; the repeat is drawn to a file of its
 own). The body holds, in any order, at most one `grid:`, at most one
-`enclosure { }` (`duplicate_view_item`), and any number of `include`s and
-`text` boxes.
+`enclosure { }` (`duplicate_view_item`), and any number of `include`s,
+`exclude`s (harness views) and `text` boxes (schematics).
 
 ## The subject
 
@@ -209,9 +209,42 @@ that carry a conductor in the view. A view includes each target once
 includes what both its ends land on; a cable's conductors run through its
 cable box.
 
+### Leaving conductors out
+
+```wb view
+include front.x1 at (0, 0);
+include rear.x1  at (30, 0);
+
+exclude supply;          // the whole cable `supply`
+exclude front.gnd;       // what ends on this pin
+exclude front.wake;
+```
+
+Everything that runs between two included connectors is drawn, wanted or
+not. `exclude <target>;` leaves some of it out, so a view can show one bus of
+a crowded connector:
+
+- `<cable>` — one of the subject's cables, whole: its conductors, its box and
+  its shields (`unknown_cable`);
+- `<instance>.<port>` — a pin: every conductor that ends on it, in a cable or
+  loose, and every shield's drain to it. The port is named as in a wire, an
+  inline connector's too (`unknown_instance`, `unknown_port`,
+  `private_port`). A cable keeps its other conductors, and its box counts
+  only those.
+
+To leave out one conductor, name the pin at either end that nothing else
+wanted ends on. A pin left with nothing on it is not in its pin table. Each
+target is excluded once (`duplicate_view_exclude`), and only in a harness view
+(`unsupported_view_exclude`). An `exclude` that names nothing the view would
+draw is the `unused_exclude` warning. To leave out a splice or a connector, do
+not include it.
+
+### Conductors in no view
+
 Once a component has a harness view, `check` warns about every conductor
 between two of its children's connectors, or to one of its splices, that
-none of its harness views draws (`undrawn_conductor`).
+none of its harness views draws (`undrawn_conductor`). One that a view
+excludes must be drawn by another.
 
 ## Pinout views
 

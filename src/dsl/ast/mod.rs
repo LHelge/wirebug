@@ -564,6 +564,7 @@ pub struct View {
     /// empty enclosure.
     pub enclosure: Vec<EnclosurePort>,
     pub includes: Vec<Include>,
+    pub excludes: Vec<Exclude>,
     pub texts: Vec<TextBox>,
     /// Spans of any `grid`/`enclosure` declared beyond the first (tagged with
     /// the item's kind). First-wins; resolve reports each as a duplicate.
@@ -644,6 +645,40 @@ pub struct Include {
     /// left unresolved (`Spanned<Ident>`); resolve validates them.
     pub ports: Vec<PortPlacement>,
     pub span: Span,
+}
+
+/// `exclude <cable>;` or `exclude <instance>.<port>;`: conductors a harness
+/// view leaves out although it includes what both their ends land on.
+#[derive(Debug, Clone)]
+pub struct Exclude {
+    pub target: ExcludeTarget,
+    /// The target as written, `exclude` and `;` left out.
+    pub span: Span,
+}
+
+/// What an [`Exclude`] names.
+#[derive(Debug, Clone)]
+pub enum ExcludeTarget {
+    /// One of the subject's cables: all its conductors.
+    Cable(Spanned<Ident>),
+    /// A port of an instance or an inline connector: the conductors that
+    /// end on it.
+    Pin {
+        instance: Spanned<Ident>,
+        port: Spanned<Ident>,
+    },
+}
+
+/// The target as written: `<cable>` or `<instance>.<port>`.
+impl fmt::Display for ExcludeTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cable(cable) => f.write_str(cable.node.as_str()),
+            Self::Pin { instance, port } => {
+                write!(f, "{}.{}", instance.node.as_str(), port.node.as_str())
+            }
+        }
+    }
 }
 
 /// One `<side>: <port>` placement inside an include's `ports { }` block. A

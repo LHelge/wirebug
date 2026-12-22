@@ -1,14 +1,15 @@
 ---
 id: hfg
 title: "Harness: leave a cable or wire out of a view"
-status: open
+status: done
 priority: P3
 created: "2026-12-22T15:28:08.364447351Z"
-updated: "2026-12-22T15:28:08.364447351Z"
+updated: "2026-12-22T15:46:02.776088152Z"
 tags:
   - dsl
   - render
   - harness
+attempts: 1
 ---
 
 ## Summary

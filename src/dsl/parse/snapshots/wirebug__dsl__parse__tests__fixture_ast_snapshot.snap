@@ -299,6 +299,7 @@ File {
                         },
                     },
                 ],
+                excludes: [],
                 texts: [],
                 duplicate_items: [],
                 span: Span {

@@ -12,9 +12,9 @@ use crate::dsl::diagnostics::Problem;
 use crate::dsl::ir::{
     CableMeta, CableName, Connector, ConnectorCavity, ConnectorFaceLayout, ConnectorGridLayout,
     ConnectorLayout, ConnectorName, ConnectorPin, ConnectorRef, ConnectorTypeName, Design,
-    EnclosurePort, Half, Include, InlineHalfMeta, InlineMeta, Instance, InstanceName, InstancePath,
-    PartMeta, Port, PortName, Shield, Side, SpliceName, TwistedMeta, TypeName, View, ViewGrid,
-    Visibility, Wire, WireColor,
+    EnclosurePort, Exclude, ExcludeTarget, Half, Include, InlineHalfMeta, InlineMeta, Instance,
+    InstanceName, InstancePath, PartMeta, Port, PortName, Shield, Side, SpliceName, TwistedMeta,
+    TypeName, View, ViewGrid, Visibility, Wire, WireColor,
 };
 use crate::dsl::resolve::{DefId, Resolved};
 
@@ -491,6 +491,22 @@ impl Elaborator<'_> {
                                     })
                                     .collect(),
                             }
+                        })
+                        .collect(),
+                    excludes: v
+                        .excludes
+                        .iter()
+                        .map(|exclude| Exclude {
+                            target: match &exclude.target {
+                                ast::ExcludeTarget::Cable(cable) => {
+                                    ExcludeTarget::Cable(CableName::from(cable.node.as_str()))
+                                }
+                                ast::ExcludeTarget::Pin { instance, port } => ExcludeTarget::Pin {
+                                    instance: InstanceName::from(instance.node.as_str()),
+                                    port: PortName::from(port.node.as_str()),
+                                },
+                            },
+                            span: exclude.span,
                         })
                         .collect(),
                     texts: v

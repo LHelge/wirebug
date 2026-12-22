@@ -1,0 +1,83 @@
+// A harness view of one bus among the leads that run beside it. The CAN
+// harness includes the connectors of both battery packs and the controller,
+// and excludes the cores of the pack cable that are no CAN, by a pin each
+// ends on, a loose signal lead likewise, and the supply cable whole. The
+// service harness draws what the CAN harness leaves out.
+
+component Vehicle {
+    front: Pack       "Front pack";
+    rear:  Pack       "Rear pack";
+    ctl:   Controller "Controller";
+
+    cable packs "Pack loom" {
+        type:   "5-core";
+        length: 1.8;
+
+        wire red 2.5 "SAFE PWR" [front.safe_pwr, rear.safe_pwr];
+        twisted {
+            wire white/blue 0.5 "CAN H" [front.can_h, rear.can_h];
+            wire white/red  0.5 "CAN L" [front.can_l, rear.can_l];
+        }
+        wire green 0.5 "INTERLOCK" [front.interlock, rear.interlock];
+        wire black 6   "GROUND"    [front.gnd,       rear.gnd];
+        shield "PACK SCREEN" [front.gnd, rear.can_l];
+    }
+
+    cable can "CAN" {
+        twisted {
+            wire white/blue 0.5 "CAN H" [rear.can_h, ctl.can_h];
+            wire white/red  0.5 "CAN L" [rear.can_l, ctl.can_l];
+        }
+    }
+
+    cable supply "Pack supply" {
+        wire red   1 "SUPPLY"        [rear.b_pos, ctl.b_pos];
+        wire black 1 "SUPPLY RETURN" [rear.gnd,   ctl.gnd];
+    }
+
+    wire yellow 0.5 "WAKE" [rear.wake, ctl.wake];
+
+    component Pack {
+        connector x1 "Pack 8p" {
+            pub port safe_pwr  "SAFE PWR IN"  pin 1;
+            pub port can_h     "CAN H"        pin 2;
+            pub port can_l     "CAN L"        pin 3;
+            pub port interlock "INTERLOCK IN" pin 4;
+            pub port gnd       "PACK GND"     pin 5;
+            pub port b_pos     "PACK B+"      pin 6;
+            pub port wake      "PACK WAKE"    pin 7;
+        }
+    }
+
+    component Controller {
+        connector x1 "Controller 5p" {
+            pub port can_h "CAN H"    pin 1;
+            pub port can_l "CAN L"    pin 2;
+            pub port b_pos "CTL B+"   pin 3;
+            pub port gnd   "CTL GND"  pin 4;
+            pub port wake  "CTL WAKE" pin 5;
+        }
+    }
+}
+
+view harness "CAN harness" {
+    include front.x1 at (0, 0);
+    include rear.x1  at (40, 0);
+    include ctl.x1   at (0, 16);
+
+    exclude front.safe_pwr;
+    exclude front.interlock;
+    exclude front.gnd;
+    exclude supply;
+    exclude ctl.wake;
+}
+
+view harness "Service harness" {
+    include front.x1 at (0, 0);
+    include rear.x1  at (40, 0);
+    include ctl.x1   at (0, 16);
+
+    exclude can;
+    exclude rear.can_h;
+    exclude rear.can_l;
+}

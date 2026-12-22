@@ -82,7 +82,7 @@ pub port wire "W";   // `wire` is reserved: name it `wire_1` or `w`
 The other keywords are **contextual**: they mean something only where
 their statement can start, and are ordinary names everywhere else.
 
-`from` `fragment` `shield` `splice` `for` `include` `text` `at` `grid`
+`from` `fragment` `shield` `splice` `for` `include` `exclude` `text` `at` `grid`
 `enclosure` `ports` `layout` `face` `cavity` `rows` `cols` `numbering` `size`
 
 ```wb component

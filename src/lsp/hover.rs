@@ -85,6 +85,8 @@ impl Target<'_> {
             }
             Target::Splice(splice) => Card::new("splice", splice.name.node.as_str())
                 .label(splice.label.as_ref().map(|l| l.node.as_str())),
+            Target::Cable(cable) => Card::new("cable", cable.name.node.as_str())
+                .label(cable.label.as_ref().map(|l| l.node.as_str())),
             Target::Connector(Connector::Typed(facts)) => {
                 Card::new("connector", facts.ast.name.node.as_str())
                     .fact("type", code(facts.ast.type_name.node.as_str()))
@@ -306,6 +308,18 @@ mod tests {
             Some(
                 "**inline connector** `ic`\n\n- label: \"Branch\"\n- male: `M2`\n- defined in `main.wb`, line 5"
             )
+        );
+    }
+
+    #[test]
+    fn an_excluded_cable_shows_the_cable() {
+        let main = format!(
+            "{}view harness \"H\" {{\n    exclude lo‸om;\n}}\n",
+            main_with("    cable loom \"Loom\" { wire red 1 [l.a, own]; }")
+        );
+        assert_eq!(
+            hover_at(&[LEAF, ("main.wb", &main)], "main.wb").as_deref(),
+            Some("**cable** `loom`\n\n- label: \"Loom\"\n- defined in `main.wb`, line 5")
         );
     }
 

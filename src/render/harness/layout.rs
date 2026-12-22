@@ -14,7 +14,8 @@
 //! boxes, so it never passes behind one. Each subject wire is chain-decomposed
 //! into consecutive pairs (`[a, b, c]` → `a–b, b–c`), its
 //! [`HarnessConductor`]s; a pair is kept only when both ends land on
-//! *included* connectors. Connectorless ports, `Own` ends, and ends on
+//! *included* connectors and the view `exclude`s neither its cable nor a pin
+//! it ends on. Connectorless ports, `Own` ends, and ends on
 //! excluded connectors drop silently from the drawing; `check` reports a
 //! conductor that no harness view of its component keeps. A drawn cable's
 //! shields draw with it: a mark on its box, and a drain row with a line to
@@ -803,10 +804,10 @@ impl HarnessLayout {
         let mut splice_index: HashMap<&SpliceName, usize> = HashMap::new();
 
         // The conductors this view draws: those whose two ends' nodes (a
-        // connector or a splice) are both included.
+        // connector or a splice) are both included, less what it excludes.
         let scope = HarnessScope::new(design, subject, view);
         let kept: Vec<HarnessConductor> = HarnessConductor::all(design, subject)
-            .filter(|c| scope.draws(c.ends.each_ref().map(HarnessEnd::end)))
+            .filter(|c| scope.draws(c.wire, c.ends.each_ref().map(HarnessEnd::end)))
             .collect();
 
         // The shields of the cables drawn: the overall one of each, and a
@@ -1730,6 +1731,7 @@ component Root {
                     span: crate::dsl::span::Span::new(crate::dsl::span::FileId(0), 0, 0),
                 },
             ],
+            excludes: Vec::new(),
             texts: Vec::new(),
         };
 

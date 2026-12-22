@@ -902,7 +902,9 @@ against, over `ir::HarnessNode`, what an end or an include lands on —
 `HarnessNode::of_end` is the one lookup from a wire end to its connector,
 and the layout's `HarnessEnd`s are built from it): `draws` (both ends'
 nodes included, and distinct — `HarnessNode::between`, which also bounds
-`HarnessConductor::all`), `draws_screen` and `draws_drain` (below), and
+`HarnessConductor::all` — and no `exclude` of the view naming the conductor:
+`ir::ExcludeTarget`, its cable or a pin either end is on; an excluded pin
+loses its drains too), `draws_screen` and `draws_drain` (below), and
 `half` (the half an inline is included through). The layout asks it,
 and so does the pin-table export, which reads off it which housing half
 of an inline connector a conductor is drawn into.
@@ -1381,6 +1383,11 @@ so one run reports many. Errors fail the run; warnings fail only under
   *subject*: each anchor must name exactly one side in the slot for its axis
   (`enclosure_anchor`) and an existing `pub` subject port (`unknown_port` /
   `private_port`), with the same duplicate guard (`duplicate_view_port`).
+  A harness view's `exclude`s (`check_excludes`) name a cable of the subject
+  (`unknown_cable`, whose help says what to write when the name is an
+  instance or a splice) or a child's port, checked as a wire's end is
+  (`check_child_port`), each once (`duplicate_view_exclude`); in another view
+  kind one is `unsupported_view_exclude`.
   A `text` box outside a schematic view is `unsupported_view_text`; two
   boxes of one view sharing a name are `duplicate_view_text` (only the
   deprecated named form has a name to clash).
@@ -1550,6 +1557,11 @@ splice fewer than two conductors of its merged component end on
   mode keeps "passes `check`, renders" true whatever `render` is asked
   for. A later layout-derived check adds a field to `ViewLayout` and a
   mapping in `ViewLayout::problems`.
+  As a warning, per harness view: an `exclude` whose target exists but
+  that the view's includes alone would draw nothing of (`unused_exclude`,
+  from `HarnessScope::unused_excludes`; it needs the elaborated design, so it
+  is not a resolve check). Overlapping excludes (a pin of an excluded cable)
+  are both used.
   As a warning, after every view's problems: a conductor of a component
   with at least one harness view that none of those views draws
   (`undrawn_conductor`, labelled on the conductor's `ir::Wire.span`, which
@@ -1558,7 +1570,9 @@ splice fewer than two conductors of its merged component end on
   (`IncludeTarget::Splice`), the help then saying a view must include what
   both ends land on, connector or splice; an inline connector only through
   the halves it declares, and one that declares none is told to declare a
-  half first, since an include of an undeclared half is an error). Each harness view's `ViewLayout.drawn` is the
+  half first, since an include of an undeclared half is an error; when a view
+  includes both ends but excludes the conductor, the help names that view and
+  its `exclude` instead, `HarnessScope::left_out_by`). Each harness view's `ViewLayout.drawn` is the
   `HarnessLayout.drawn` it renders; `lint::HarnessCoverage` unions them per
   subject type, and every `HarnessRenderer::conductors` entry (the same
   `HarnessConductor::all` candidates) outside the union is reported. So a
@@ -1869,7 +1883,7 @@ DSL pipeline notes:
   new productions boxed, and never embed an unboxed heavyweight twice.
 - Keywords are **reserved** or **contextual** (`Token::is_contextual`;
   one `KEYWORDS` table in `lex/token.rs` drives both lexing and display).
-  Contextual ones — the view, `connector_type` layout and cavity words,
+  Contextual ones — the view (`include`, `exclude`, …), `connector_type` layout and cavity words,
   plus `from`, `for` (a view's subject), `fragment` (a top-level
   statement, where no name can start one), `shield` (a statement of a cable
   body or a pair) and `splice` (a component-body statement when a name

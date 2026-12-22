@@ -16,8 +16,8 @@ use indexmap::IndexMap;
 
 use crate::dsl::diagnostics::Problem;
 use crate::dsl::ir::{
-    ConnectorName, Design, Half, InlineMeta, Instance, InstanceName, PortName, SpliceName,
-    TypeName, View, ViewKind, Wire, WireEnd,
+    ConnectorName, Design, Exclude, Half, HarnessScope, InlineMeta, Instance, InstanceName,
+    PortName, SpliceName, TypeName, View, ViewKind, Wire, WireEnd,
 };
 use crate::dsl::project::Project;
 use crate::export::PinTables;
@@ -191,18 +191,37 @@ pub(super) struct ViewLayout {
 /// is covered when any one of them draws it.
 #[derive(Default)]
 struct HarnessCoverage<'d> {
-    components: IndexMap<&'d TypeName, (&'d Instance, HashSet<Segment>)>,
+    components: IndexMap<&'d TypeName, ComponentCoverage<'d>>,
+}
+
+/// What the harness views of one component draw between them.
+struct ComponentCoverage<'d> {
+    /// The placement they are all drawn against.
+    subject: &'d Instance,
+    drawn: HashSet<Segment>,
+    views: Vec<(&'d View, HarnessScope<'d>)>,
 }
 
 impl<'d> HarnessCoverage<'d> {
     /// Count `drawn` as covered for `view`'s component, whose views all
     /// render against `subject`.
-    fn add(&mut self, view: &'d View, subject: &'d Instance, drawn: Vec<Segment>) {
-        self.components
+    fn add(
+        &mut self,
+        view: &'d View,
+        subject: &'d Instance,
+        scope: HarnessScope<'d>,
+        drawn: Vec<Segment>,
+    ) {
+        let coverage = self
+            .components
             .entry(&view.subject)
-            .or_insert_with(|| (subject, HashSet::new()))
-            .1
-            .extend(drawn);
+            .or_insert_with(|| ComponentCoverage {
+                subject,
+                drawn: HashSet::new(),
+                views: Vec::new(),
+            });
+        coverage.drawn.extend(drawn);
+        coverage.views.push((view, scope));
     }
 
     /// One `undrawn_conductor` warning per conductor of a component with
@@ -212,12 +231,17 @@ impl<'d> HarnessCoverage<'d> {
     fn problems(&self, design: &'d Design, project: &Project) -> Vec<Problem> {
         self.components
             .iter()
-            .flat_map(|(component, (subject, drawn))| {
+            .flat_map(|(component, coverage)| {
                 HarnessRenderer
-                    .conductors(design, subject)
+                    .conductors(design, coverage.subject)
                     .into_iter()
-                    .filter(|c| !drawn.contains(&c.segment))
-                    .map(|c| c.undrawn(component, project))
+                    .filter(|c| !coverage.drawn.contains(&c.segment))
+                    .map(|c| {
+                        let excluded = coverage.views.iter().find_map(|(view, scope)| {
+                            Some((*view, scope.left_out_by(c.wire, c.ends)?))
+                        });
+                        c.undrawn(component, excluded, project)
+                    })
             })
             .collect()
     }
@@ -261,7 +285,14 @@ impl Conductor<'_> {
     }
 
     /// The warning that no harness view of `component` draws this conductor.
-    fn undrawn(&self, component: &TypeName, project: &Project) -> Problem {
+    /// `excluded` is the view that includes both its ends but leaves it out,
+    /// when there is one, and the `exclude` that does.
+    fn undrawn(
+        &self,
+        component: &TypeName,
+        excluded: Option<(&View, &Exclude)>,
+        project: &Project,
+    ) -> Problem {
         let wire = self.wire;
         let mut conductor = match &wire.cable {
             Some(cable) => format!("cable `{cable}` conductor"),
@@ -276,7 +307,13 @@ impl Conductor<'_> {
             from: from.to_string(),
             to: to.to_string(),
             component: component.to_string(),
-            advice: self.advice(component),
+            advice: match (excluded, &self.targets) {
+                (Some((view, exclude)), [EndTarget::Include(a), EndTarget::Include(b)]) => format!(
+                    "harness view \"{}\" leaves it out with `exclude {};`; remove that line, or include {a} and {b} in another harness view of `{component}`",
+                    view.title, exclude.target
+                ),
+                _ => self.advice(component),
+            },
             src: project.source(wire.span.file),
             at: wire.span.into(),
         }
@@ -288,7 +325,8 @@ impl Conductor<'_> {
 /// (`overlapping_includes`), schematic includes too close for a wire to
 /// leave a port (`include_too_close`), schematic wires walled in by boxes
 /// all around (`unroutable_wire`), schematic wires of different nets drawn
-/// on one line (`overlapping_wires`), and, after every view's problems,
+/// on one line (`overlapping_wires`), a harness view's `exclude`s that leave
+/// nothing out (`unused_exclude`), and, after every view's problems,
 /// conductors that no harness view of their component draws
 /// (`undrawn_conductor`). `project` supplies the sources the spans point
 /// into.
@@ -325,7 +363,18 @@ pub(crate) fn layout_problems(design: &Design, project: &Project) -> Vec<Problem
         };
         problems.extend(layout.problems(view, project));
         if view.kind == ViewKind::Harness {
-            coverage.add(view, subject, layout.drawn);
+            let scope = HarnessScope::new(design, subject, view);
+            problems.extend(
+                scope
+                    .unused_excludes()
+                    .map(|exclude| Problem::UnusedExclude {
+                        target: exclude.target.to_string(),
+                        view: view.title.clone(),
+                        src: project.source(exclude.span.file),
+                        at: exclude.span.into(),
+                    }),
+            );
+            coverage.add(view, subject, scope, layout.drawn);
         }
     }
     problems.extend(coverage.problems(design, project));
@@ -934,6 +983,58 @@ component Sys {{
             .map(|(k, t)| format!("    include {t} at ({}, 0);\n", k * 20))
             .collect();
         format!("view harness \"{title}\" {{\n    grid: 20;\n{includes}}}\n")
+    }
+
+    /// [`harness`], with `lines` added to the view.
+    fn harness_with(title: &str, targets: &[&str], lines: &str) -> String {
+        let view = harness(title, targets);
+        format!("{}    {lines}\n}}\n", view.trim_end().trim_end_matches('}'))
+    }
+
+    const TWO_WIRES: &str = r#"    wire red 1 "SIG" [a.sig, b.sig];
+    wire black 1 [a.ret, b.ret];"#;
+
+    #[test]
+    fn a_conductor_every_view_excludes_is_undrawn_and_the_help_names_the_exclude() {
+        let src = harnessed(
+            TWO_WIRES,
+            &harness_with("AB", &["a.j", "b.j"], "exclude a.ret;"),
+        );
+        assert_eq!(
+            summary(&src),
+            [code("undrawn_conductor", &["wire black 1 [a.ret, b.ret];"])]
+        );
+        let (project, design) = load(&src);
+        let help = layout_problems(&design, &project)[0]
+            .help()
+            .expect("a help")
+            .to_string();
+        assert_eq!(
+            help,
+            "harness view \"AB\" leaves it out with `exclude a.ret;`; remove that line, or include `a.j` and `b.j` in another harness view of `Sys`"
+        );
+    }
+
+    #[test]
+    fn a_conductor_one_view_excludes_and_another_draws_is_covered() {
+        let src = harnessed(
+            TWO_WIRES,
+            &format!(
+                "{}{}",
+                harness_with("AB", &["a.j", "b.j"], "exclude a.ret;"),
+                harness("All", &["a.j", "b.j"])
+            ),
+        );
+        assert!(summary(&src).is_empty(), "{:?}", summary(&src));
+    }
+
+    #[test]
+    fn an_exclude_that_leaves_nothing_out_is_unused() {
+        let src = harnessed(
+            TWO_WIRES,
+            &harness_with("AB", &["a.j", "b.j"], "exclude c.sig;"),
+        );
+        assert_eq!(summary(&src), [code("unused_exclude", &["c.sig"])]);
     }
 
     #[test]

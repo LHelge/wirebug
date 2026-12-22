@@ -5,8 +5,8 @@
 //! connector a conductor is crimped into, so the two cannot disagree.
 
 use super::{
-    CableName, ConnectorName, Design, Half, Include, Instance, InstanceName, Screened, SpliceName,
-    View, WireEnd,
+    CableName, ConnectorName, Design, Exclude, Half, Include, Instance, InstanceName, Screened,
+    SpliceName, View, Wire, WireEnd,
 };
 
 /// What a conductor end lands on in a harness view of a subject, and what
@@ -68,9 +68,10 @@ impl<'a> HarnessNode<'a> {
 }
 
 /// One harness view of `subject`, read for what it draws: a conductor when
-/// it includes the nodes at both its ends, a cable's screen when it draws
-/// a conductor of what the screen covers, and a drain end when it draws the
-/// screen and includes the end's connector.
+/// it includes the nodes at both its ends and excludes neither its cable nor
+/// a pin it ends on, a cable's screen when it draws a conductor of what the
+/// screen covers, and a drain end when it draws the screen, includes the
+/// end's connector and does not exclude its pin.
 #[derive(Debug, Clone)]
 pub(crate) struct HarnessScope<'a> {
     design: &'a Design,
@@ -100,11 +101,60 @@ impl<'a> HarnessScope<'a> {
         self.included.contains(&node)
     }
 
-    /// Whether the view draws the conductor running between `ends`, two
-    /// ends written in the subject's body (a segment of one of its wires).
-    pub(crate) fn draws(&self, ends: [&'a WireEnd; 2]) -> bool {
+    /// Whether the view draws the conductor of `wire`, one of the subject's,
+    /// running between `ends` (one of its segments).
+    pub(crate) fn draws(&self, wire: &Wire, ends: [&'a WireEnd; 2]) -> bool {
+        self.reaches(ends) && self.excluding(wire, ends).is_none()
+    }
+
+    /// The `exclude` that leaves the conductor of `wire` running between
+    /// `ends` out of the view, when its includes alone would draw it.
+    pub(crate) fn left_out_by(&self, wire: &Wire, ends: [&'a WireEnd; 2]) -> Option<&'a Exclude> {
+        self.excluding(wire, ends).filter(|_| self.reaches(ends))
+    }
+
+    /// The view's `exclude`s that change nothing: its includes alone would
+    /// draw no conductor and no drain that they name. One that overlaps
+    /// another (a pin of an excluded cable) is not among them.
+    pub(crate) fn unused_excludes(&self) -> impl Iterator<Item = &'a Exclude> {
+        self.view.excludes.iter().filter(|exclude| {
+            let target = &exclude.target;
+            let conductor = self.subject.wires.iter().any(|wire| {
+                wire.segments()
+                    .any(|s| target.names(wire, s.ends) && self.reaches(s.ends))
+            });
+            let drain = || {
+                self.subject.cables.iter().any(|(cable, meta)| {
+                    meta.shields().any(|(screened, shield)| {
+                        shield
+                            .ends()
+                            .iter()
+                            .any(|end| target.is_pin(end) && self.lands(end))
+                            && self.screens(cable, screened, |_, ends| self.reaches(ends))
+                    })
+                })
+            };
+            !conductor && !drain()
+        })
+    }
+
+    /// Whether the view includes what both `ends` of a conductor land on.
+    fn reaches(&self, ends: [&'a WireEnd; 2]) -> bool {
         HarnessNode::between(self.design, self.subject, ends)
             .is_some_and(|nodes| nodes.iter().all(|&node| self.includes(node)))
+    }
+
+    /// Whether the view includes what `end` lands on.
+    fn lands(&self, end: &'a WireEnd) -> bool {
+        HarnessNode::of_end(self.design, self.subject, end).is_some_and(|node| self.includes(node))
+    }
+
+    /// The first of the view's `exclude`s that names this conductor.
+    fn excluding(&self, wire: &Wire, ends: [&WireEnd; 2]) -> Option<&'a Exclude> {
+        self.view
+            .excludes
+            .iter()
+            .find(|exclude| exclude.target.names(wire, ends))
     }
 
     /// Whether the view draws the screen of `cable`, one of the subject's,
@@ -112,6 +162,17 @@ impl<'a> HarnessScope<'a> {
     /// draws any of its conductors, a pair's when it draws one of the
     /// pair's.
     pub(crate) fn draws_screen(&self, cable: &CableName, screened: Screened) -> bool {
+        self.screens(cable, screened, |wire, ends| self.draws(wire, ends))
+    }
+
+    /// Whether the screen of `cable` that covers `screened` covers a
+    /// conductor that `kept` holds for.
+    fn screens(
+        &self,
+        cable: &CableName,
+        screened: Screened,
+        kept: impl Fn(&'a Wire, [&'a WireEnd; 2]) -> bool,
+    ) -> bool {
         self.subject
             .wires
             .iter()
@@ -120,8 +181,7 @@ impl<'a> HarnessScope<'a> {
                 Screened::Cable => true,
                 Screened::Pair(group) => wire.twisted_group == Some(group),
             })
-            .flat_map(|wire| wire.segments())
-            .any(|segment| self.draws(segment.ends))
+            .any(|wire| wire.segments().any(|segment| kept(wire, segment.ends)))
     }
 
     /// Whether the view draws the drain of that screen to `end`, one of
@@ -133,8 +193,8 @@ impl<'a> HarnessScope<'a> {
         end: &'a WireEnd,
     ) -> bool {
         self.draws_screen(cable, screened)
-            && HarnessNode::of_end(self.design, self.subject, end)
-                .is_some_and(|node| self.includes(node))
+            && self.lands(end)
+            && !self.view.excludes.iter().any(|e| e.target.is_pin(end))
     }
 
     /// The housing half the view includes the inline connector `inline`
@@ -215,23 +275,29 @@ view harness "ECU side" {
         segment.ends
     }
 
+    /// Whether `scope` draws the first segment of the root's wire `wire`.
+    fn draws<'d>(design: &'d Design, scope: &HarnessScope<'d>, wire: usize) -> bool {
+        let car = design.get(&design.root).expect("the root");
+        scope.draws(&car.wires[wire], ends(design, wire))
+    }
+
     #[test]
     fn a_view_draws_a_conductor_whose_two_ends_it_includes() {
         let design = design(CAR);
         let scope = scope(&design);
         // The cable's pair runs ECU → inline; the white wire leaves the
         // inline for the lamp, which the view leaves out.
-        assert!(scope.draws(ends(&design, 0)));
-        assert!(scope.draws(ends(&design, 1)));
-        assert!(!scope.draws(ends(&design, 2)));
+        assert!(draws(&design, &scope, 0));
+        assert!(draws(&design, &scope, 1));
+        assert!(!draws(&design, &scope, 2));
     }
 
     #[test]
     fn a_jumper_or_an_end_on_no_connector_is_never_drawn() {
         let design = design(CAR);
         let scope = scope(&design);
-        assert!(!scope.draws(ends(&design, 3)), "a jumper within ecu.x1");
-        assert!(!scope.draws(ends(&design, 5)), "connectorless ports");
+        assert!(!draws(&design, &scope, 3), "a jumper within ecu.x1");
+        assert!(!draws(&design, &scope, 5), "connectorless ports");
         let car = design.get(&design.root).expect("the root");
         assert_eq!(
             HarnessNode::of_end(&design, car, &WireEnd::Splice(SpliceName::from("sp"))),
@@ -264,5 +330,61 @@ view harness "ECU side" {
         assert_eq!(scope.half(&InstanceName::from("ic")), Some(Half::Female));
         assert_eq!(scope.half(&InstanceName::from("ecu")), None);
         assert_eq!(scope.half(&InstanceName::from("lamp")), None);
+    }
+
+    /// The "ECU side" view of [`CAR`] with `lines` added to it.
+    fn car_excluding(lines: &str) -> Design {
+        design(&CAR.replace(
+            "include ic.female at (10, 0);",
+            &format!("include ic.female at (10, 0); {lines}"),
+        ))
+    }
+
+    fn unused(design: &Design) -> Vec<String> {
+        scope(design)
+            .unused_excludes()
+            .map(|e| e.target.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn an_excluded_pin_takes_its_conductors_out_and_leaves_the_rest_of_the_cable() {
+        let design = car_excluding("exclude ic.b;");
+        let scope = scope(&design);
+        assert!(draws(&design, &scope, 0));
+        assert!(!draws(&design, &scope, 1));
+        let car = design.get(&design.root).expect("the root");
+        assert!(scope.left_out_by(&car.wires[1], ends(&design, 1)).is_some());
+        // The white wire is not drawn, but for want of the lamp's include.
+        assert!(scope.left_out_by(&car.wires[2], ends(&design, 2)).is_none());
+        // The cable's screen stays, its drain to the excluded pin goes.
+        let cable = CableName::from("c");
+        let [ecu_s, ic_b] = [("ecu", "s"), ("ic", "b")].map(|(instance, port)| WireEnd::Child {
+            instance: InstanceName::from(instance),
+            port: crate::dsl::ir::PortName::from(port),
+        });
+        assert!(scope.draws_drain(&cable, Screened::Cable, &ecu_s));
+        assert!(!scope.draws_drain(&cable, Screened::Cable, &ic_b));
+        assert!(unused(&design).is_empty());
+    }
+
+    #[test]
+    fn an_excluded_cable_goes_whole_with_its_screens() {
+        let design = car_excluding("exclude c;");
+        let scope = scope(&design);
+        assert!(!draws(&design, &scope, 0) && !draws(&design, &scope, 1));
+        assert!(!scope.draws_screen(&CableName::from("c"), Screened::Cable));
+        assert!(!scope.draws_screen(&CableName::from("c"), Screened::Pair(0)));
+        assert!(unused(&design).is_empty());
+    }
+
+    #[test]
+    fn an_exclude_of_what_the_view_would_not_draw_is_unused() {
+        // `lamp.a` is on a connector the view leaves out; `ecu.s` carries no
+        // conductor, but the drains of the cable's screens land on it.
+        let design = car_excluding("exclude lamp.a; exclude ecu.s;");
+        assert_eq!(unused(&design), ["lamp.a"]);
+        // A pin of an excluded cable overlaps it; neither is unused.
+        assert!(unused(&car_excluding("exclude c; exclude ic.b; exclude ecu.s;")).is_empty());
     }
 }
