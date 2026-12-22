@@ -71,8 +71,9 @@ pub(super) struct UnroutableWire {
     pub(super) ends: [WireEndAt; 2],
 }
 
-/// Two routed wires of different nets drawn along one line, for lack of
-/// room to hold them apart, so that they read as joined.
+/// Two routed wires of different nets drawn along one line, or one turning
+/// on the other's, for lack of room to hold them apart, so that they read
+/// as joined.
 pub(super) struct OverlappingWires {
     pub(super) wires: [[WireEndAt; 2]; 2],
 }
@@ -866,28 +867,47 @@ view schematic "V" {{
 
     #[test]
     fn a_crossover_between_facing_boxes_is_not_reported() {
-        // The two wires run a stretch of one port row between the boxes,
-        // which no room given to the view changes.
-        let src = r#"
-component Sys {
+        // One turn each would put the two wires on one port row for a
+        // stretch; the router gives one of them two turns more. That takes
+        // the four steps two wires need between boxes.
+        for gap in [4, 12] {
+            assert!(summary(&crossover(gap)).is_empty(), "{gap} steps");
+        }
+    }
+
+    #[test]
+    fn a_crossover_with_no_room_to_part_its_wires_is_reported() {
+        assert_eq!(
+            summary(&crossover(3)),
+            [code("overlapping_wires", &["a", "b"])]
+        );
+    }
+
+    /// Two boxes on a grid of 20, `gap` steps apart, whose facing ports are
+    /// wired crosswise.
+    fn crossover(gap: i32) -> String {
+        format!(
+            r#"
+component Sys {{
     a: Node;
     b: Node;
     wire green 1 [a.tx, b.rx];
     wire yellow 1 [a.rx, b.tx];
 
-    component Node {
+    component Node {{
         pub port tx "TX";
         pub port rx "RX";
-    }
-}
+    }}
+}}
 
-view schematic "V" {
+view schematic "V" {{
     grid: 20;
-    include a at (0, 0) ports { east: tx, rx; }
-    include b at (20, 0) ports { west: tx, rx; }
-}
-"#;
-        assert!(summary(src).is_empty());
+    include a at (0, 0) ports {{ east: tx, rx; }}
+    include b at ({}, 0) ports {{ west: tx, rx; }}
+}}
+"#,
+            8 + gap
+        )
     }
 
     #[test]

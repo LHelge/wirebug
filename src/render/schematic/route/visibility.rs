@@ -44,9 +44,12 @@ impl Ovg {
             xs.push(p.x);
             ys.push(p.y);
         }
-        let xs = sorted_unique(xs);
-        let ys = sorted_unique(ys);
+        Self::on_lines(sorted_unique(xs), sorted_unique(ys), obstacles)
+    }
 
+    /// The graph on the lines `xs` and `ys` (sorted, unique), which hold
+    /// every edge of `obstacles`.
+    fn on_lines(xs: Vec<f64>, ys: Vec<f64>, obstacles: &[Rect]) -> Self {
         let mut nodes = Vec::new();
         let mut cells = Vec::with_capacity(xs.len() * ys.len());
         for &x in &xs {
@@ -102,6 +105,47 @@ impl Ovg {
             ys,
             cells,
         }
+    }
+
+    /// The same graph with a line more, a whole number of `step`s from
+    /// both neighbours, midway between every two lines at least two steps
+    /// apart: room for a wire to pass between two port rows.
+    pub(super) fn refined(&self, obstacles: &[Rect], step: f64) -> Self {
+        let halved = |lines: &[f64]| -> Vec<f64> {
+            let between = lines.windows(2).filter_map(|w| {
+                let steps = ((w[1] - w[0]) / step / 2.0 + EPS).floor();
+                (steps >= 1.0).then_some(w[0] + steps * step)
+            });
+            sorted_unique(lines.iter().copied().chain(between).collect())
+        };
+        Self::on_lines(halved(&self.xs), halved(&self.ys), obstacles)
+    }
+
+    /// The ids of the nodes a route through `corners` (collinear or not,
+    /// each a node) passes, in order. `None` when it leaves the graph.
+    pub(super) fn trace(&self, corners: &[Point]) -> Option<Vec<usize>> {
+        let mut at = self.node_at(*corners.first()?)?;
+        let mut nodes = vec![at];
+        for &corner in &corners[1..] {
+            let to = self.node_at(corner)?;
+            let from = self.position(at);
+            let dir = if (corner.x - from.x).abs() < EPS {
+                if corner.y > from.y {
+                    Dir::South
+                } else {
+                    Dir::North
+                }
+            } else if corner.x > from.x {
+                Dir::East
+            } else {
+                Dir::West
+            };
+            while at != to {
+                at = self.adj[at].iter().find(|&&(_, d)| d == dir)?.0;
+                nodes.push(at);
+            }
+        }
+        Some(nodes)
     }
 
     pub(super) fn position(&self, id: usize) -> Point {
@@ -186,5 +230,35 @@ mod tests {
             let dirs: Vec<Dir> = ovg.neighbours(id).iter().map(|&(_, d)| d).collect();
             assert!(dirs.is_sorted(), "node {id} lists {dirs:?}");
         }
+    }
+
+    #[test]
+    fn a_refined_graph_has_a_line_between_two_port_rows_and_keeps_every_route() {
+        let step = 10.0;
+        let obstacles = [Rect::new(40.0, 0.0, 40.0, 80.0)];
+        // Two rows, two steps apart, left of the box; one a step below.
+        let rows = [
+            Point::new(0.0, 20.0),
+            Point::new(0.0, 40.0),
+            Point::new(0.0, 50.0),
+        ];
+        let ovg = Ovg::build(&obstacles, &rows);
+        let between = Point::new(0.0, 30.0);
+        assert!(ovg.node_at(between).is_none());
+
+        let refined = ovg.refined(&obstacles, step);
+        assert!(refined.node_at(between).is_some());
+        assert!(refined.node_at(Point::new(0.0, 45.0)).is_none());
+        // A route's corners name the same path, through the added nodes.
+        let corners = [rows[0], rows[1], Point::new(40.0, 40.0)];
+        let path = refined.trace(&corners).expect("a path");
+        assert!(path.contains(&refined.node_at(between).unwrap()));
+        assert_eq!(refined.position(path[path.len() - 1]), corners[2]);
+        // None runs through the box.
+        assert!(
+            refined
+                .trace(&[corners[2], Point::new(80.0, 40.0)])
+                .is_none()
+        );
     }
 }

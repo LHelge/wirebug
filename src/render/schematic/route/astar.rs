@@ -11,9 +11,11 @@
 //! This forces the first segment out of the source and the last segment
 //! into the target along the correct port normals.
 
+use std::cell::RefCell;
+
 use pathfinding::prelude::astar;
 
-use super::geometry::Dir;
+use super::geometry::{Dir, Rect};
 use super::visibility::Ovg;
 use super::{BEND_PENALTY, SCALE};
 use crate::render::geometry::Point;
@@ -24,15 +26,32 @@ const EPS: f64 = 1e-6;
 /// ties before path length does.
 const CROSSING_PENALTY: i64 = BEND_PENALTY / 10;
 const SOFT_OVERLAP_PENALTY: i64 = BEND_PENALTY / 10;
+/// Cost of one step through a pin annotation's lane, as of crossing a
+/// wire: a text is worth a longer way round, not another bend.
+const PIN_LANE_PENALTY: i64 = BEND_PENALTY / 10;
+/// Cost of one step along a wire that must be kept off: worth several
+/// bends, so it is left at the first line that offers a way.
+const SHUNNED_PENALTY: i64 = 4 * BEND_PENALTY;
+
+/// What a route pays to meet. None of it forbids a step.
+#[derive(Default)]
+pub(super) struct Avoid<'a> {
+    /// Wires already routed: crossing one costs.
+    pub(super) crossing: &'a [Vec<Point>],
+    /// Wires running along which costs more than bending away.
+    pub(super) shunned: &'a [Vec<Point>],
+    /// Soft guide lines: running along one costs.
+    pub(super) guides: &'a [Vec<Point>],
+    /// The pin annotations' lanes: passing through one costs.
+    pub(super) pin_lanes: &'a [Rect],
+}
 
 /// Find a minimal-cost orthogonal route from a source connection point
 /// (leaving along `start_dir`) to a target connection point (entered
 /// along `goal_in_dir`), via the stub nodes `start_stub` / `goal_stub`.
 /// Returns the base OVG node-id path (`start_stub` … `goal_stub`,
 /// excluding the synthetic port nodes), or `None` if the graph offers no
-/// route. Adds a crossing penalty for each segment that properly crosses
-/// any already routed polyline in `avoid`, and an overlap penalty for
-/// running along any soft guide line in `soft_avoid`.
+/// route. Meeting anything in `avoid` adds its penalty.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn find_route_avoiding(
     ovg: &Ovg,
@@ -42,8 +61,7 @@ pub(super) fn find_route_avoiding(
     goal_pos: Point,
     goal_in_dir: Dir,
     goal_stub: usize,
-    avoid: &[Vec<Point>],
-    soft_avoid: &[Vec<Point>],
+    avoid: &Avoid<'_>,
 ) -> Option<Vec<usize>> {
     let search = Search {
         ovg,
@@ -54,7 +72,7 @@ pub(super) fn find_route_avoiding(
         goal_in_dir,
         goal_stub,
         avoid,
-        soft_avoid,
+        met: RefCell::new(vec![[None; 4]; ovg.node_count()]),
         port_a: ovg.node_count(),
         port_b: ovg.node_count() + 1,
     };
@@ -82,8 +100,10 @@ struct Search<'a> {
     goal_pos: Point,
     goal_in_dir: Dir,
     goal_stub: usize,
-    avoid: &'a [Vec<Point>],
-    soft_avoid: &'a [Vec<Point>],
+    avoid: &'a Avoid<'a>,
+    /// What each step out of a node meets ([`Self::met_cost`]), by its
+    /// direction, once asked: the search takes most steps several times.
+    met: RefCell<Vec<[Option<i64>; 4]>>,
     port_a: usize,
     port_b: usize,
 }
@@ -117,10 +137,10 @@ impl Search<'_> {
             .neighbours(id)
             .iter()
             .map(|&(nb, edir)| {
-                (
-                    (nb, edir),
-                    self.seg_cost(from, self.ovg.position(nb), dir, edir),
-                )
+                let to = self.ovg.position(nb);
+                let met = *self.met.borrow_mut()[id][edir as usize]
+                    .get_or_insert_with(|| self.met_cost(from, to));
+                ((nb, edir), Self::step_cost(from, to, dir, edir) + met)
             })
             .collect();
 
@@ -141,11 +161,21 @@ impl Search<'_> {
     }
 
     fn seg_cost(&self, from: Point, to: Point, entry: Dir, step: Dir) -> i64 {
+        Self::step_cost(from, to, entry, step) + self.met_cost(from, to)
+    }
+
+    /// The cost of a step in itself: its length, and its bend.
+    fn step_cost(from: Point, to: Point, entry: Dir, step: Dir) -> i64 {
         let bend = if step == entry { 0 } else { BEND_PENALTY };
-        len_scaled(from, to)
-            + bend
-            + CROSSING_PENALTY * crossing_count(from, to, self.avoid)
-            + SOFT_OVERLAP_PENALTY * overlap_count(from, to, self.soft_avoid)
+        len_scaled(from, to) + bend
+    }
+
+    /// The penalties for what a step meets of [`Avoid`].
+    fn met_cost(&self, from: Point, to: Point) -> i64 {
+        CROSSING_PENALTY * crossing_count(from, to, self.avoid.crossing)
+            + SHUNNED_PENALTY * overlap_count(from, to, self.avoid.shunned)
+            + SOFT_OVERLAP_PENALTY * overlap_count(from, to, self.avoid.guides)
+            + PIN_LANE_PENALTY * lane_count(from, to, self.avoid.pin_lanes)
     }
 }
 
@@ -167,6 +197,10 @@ fn overlap_count(a: Point, b: Point, avoid: &[Vec<Point>]) -> i64 {
         .flat_map(|route| route.windows(2))
         .filter(|w| collinear_overlap(a, b, w[0], w[1]))
         .count() as i64
+}
+
+fn lane_count(a: Point, b: Point, lanes: &[Rect]) -> i64 {
+    lanes.iter().filter(|r| r.blocks_segment(a, b)).count() as i64
 }
 
 fn orthogonally_intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
@@ -191,7 +225,7 @@ fn orthogonally_intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
     v_x > h_lo + EPS && v_x < h_hi - EPS && h_y > v_lo + EPS && h_y < v_hi - EPS
 }
 
-fn collinear_overlap(a: Point, b: Point, c: Point, d: Point) -> bool {
+pub(super) fn collinear_overlap(a: Point, b: Point, c: Point, d: Point) -> bool {
     let ab_horizontal = (a.y - b.y).abs() < EPS;
     let cd_horizontal = (c.y - d.y).abs() < EPS;
     if ab_horizontal != cd_horizontal {
@@ -275,7 +309,8 @@ mod tests {
         db: Dir,
         sb: usize,
     ) -> Vec<Point> {
-        let nodes = find_route_avoiding(ovg, a, da, sa, b, db, sb, &[], &[]).expect("route");
+        let nodes =
+            find_route_avoiding(ovg, a, da, sa, b, db, sb, &Avoid::default()).expect("route");
         let mut pts = vec![a];
         pts.extend(nodes.iter().map(|&n| ovg.position(n)));
         pts.push(b);
@@ -361,8 +396,20 @@ mod tests {
         let sa = ovg.node_at(a_stub).unwrap();
         let sb = ovg.node_at(b_stub).unwrap();
 
-        let nodes = find_route_avoiding(&ovg, a, Dir::East, sa, b, Dir::East, sb, &avoid, &[])
-            .expect("route");
+        let nodes = find_route_avoiding(
+            &ovg,
+            a,
+            Dir::East,
+            sa,
+            b,
+            Dir::East,
+            sb,
+            &Avoid {
+                crossing: &avoid,
+                ..Avoid::default()
+            },
+        )
+        .expect("route");
         let mut path = vec![a];
         path.extend(nodes.iter().map(|&n| ovg.position(n)));
         path.push(b);
@@ -399,8 +446,20 @@ mod tests {
         let sa = ovg.node_at(a_stub).unwrap();
         let sb = ovg.node_at(b_stub).unwrap();
 
-        let nodes = find_route_avoiding(&ovg, a, Dir::East, sa, b, Dir::East, sb, &[], &soft_avoid)
-            .expect("route");
+        let nodes = find_route_avoiding(
+            &ovg,
+            a,
+            Dir::East,
+            sa,
+            b,
+            Dir::East,
+            sb,
+            &Avoid {
+                guides: &soft_avoid,
+                ..Avoid::default()
+            },
+        )
+        .expect("route");
         let mut path = vec![a];
         path.extend(nodes.iter().map(|&n| ovg.position(n)));
         path.push(b);

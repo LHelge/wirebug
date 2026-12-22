@@ -565,8 +565,8 @@ pub enum Problem {
     },
 
     /// Two schematic wires of different nets that the router could only
-    /// draw along one line: the gap they share between boxes has no room
-    /// to hold them apart, and the drawing reads as if they were joined. A
+    /// draw along one line, or one turning on the other: the gap they share
+    /// between boxes has no room to hold them apart, and the drawing reads as if they were joined. A
     /// warning: the view still renders, misleadingly. Labelled on an
     /// include each wire ends on.
     #[error(

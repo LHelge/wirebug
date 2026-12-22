@@ -721,20 +721,33 @@ the box, and starts past the text). The rule is the same on every
 component: a single-connector side turns too when a bare text would not
 fit level, such as a ganged `1,2,3` on the default grid or a two-digit
 pin on a grid of 10. The minimum grid is therefore unchanged by long
-designators. What a long text can still meet is what lies beyond the
-stub's first grid step: the wire's own first bend, wires in the channel in
-front of the box (the router does not see annotations); a `wire-code`
-moves off one where its wire has room (above). The component title above a box is kept clear: a
+designators. A turned text's centre line stands `PIN_ACROSS` (8) off its
+stub at least and `PIN_ACROSS_CLEAR` (11) at most, which clears a
+`wire-code` on the stub; between them it takes half the port spacing less
+half its own height (10 at the default grid), so the texts of two facing
+rows of ports, one either side of each short wire, share the pitch.
+
+An annotation is a **soft obstacle** for the router. Its lane
+(`PinAnnotation::lane`: from the port and its stub's line out past the
+text, in whole grid steps, never past the next port's line) adds its edges
+to the visibility graph, a step through it costs as much as crossing a
+wire, and the nudge treats its edges as walls that give way before wires
+are squeezed together (Connector routing, below). So a channel wire runs
+below the texts of the ports it passes, and a wire's own first bend comes
+past its own text, wherever that takes no further bend; where it does, or
+there is no room, the wire crosses the text. Soft because it must never
+cost a route: `include_too_close` and `unroutable_wire` do not depend on
+annotations, so a longer designator cannot break a view that checks. (A
+hard obstacle would; lengthening every stub by its text would move wires
+that have a clear way.) The component title above a box is kept clear: a
 north-side annotation whose area would meet `PlacedComponent::title_extent`
 moves out along its stub (`PinAnnotation::clear_title`, a `lift` rounded
 up to a whole unit) until its near end, the pin number of a turned text,
 sits `PIN_TITLE_GAP` above the title; one clear of the title keeps its
 place, and an enclosure's ports, which have no title over them, never
 move. The move only lengthens the annotation's reach, which
-`PlacedPort::pin_extent` reports, so off-view stubs still start past it
-and the canvas still holds it. A wire that turns at the end of its
-one-step stub leaves a moved text standing a few units past the bend,
-beside no wire, and a horizontal run in the channel above can cross it. The
+`PlacedPort::pin_extent` and its lane report, so off-view stubs still
+start past it, wires turn past it and the canvas still holds it. The
 canvas (`Placement::viewbox`) keeps every annotation `PIN_CANVAS_PAD`
 inside it, applied after the margin so a view whose annotations the
 margin already holds keeps its canvas; `view_too_large` sees the same
@@ -1538,13 +1551,14 @@ splice fewer than two conductors of its merged component end on
   that passes `check` does not fail to route. A view that does route may
   still draw two nets on one line: where a channel between boxes has
   fewer lines than wires, the nudge keeps the wires out of the boxes and
-  lets them share (`Routed::together`, see Connector routing), and each
-  pair of *nets* so drawn is `overlapping_wires`, a warning (the view
-  renders, but reads as if the two were joined), named by the first two
-  connections found on one line and labelled on an include each ends on.
-  Two nets that only run a stretch of one port row, as the two wires of a
-  crossover between facing boxes do, are not reported: that is the
-  router's choice of bends, and no room given to the view changes it.
+  lets them share, and where no reroute parts them (`Routed::shared`, read
+  off the finished wires, see Connector routing) each pair of *nets* so
+  drawn is `overlapping_wires`, a warning (the view renders, but reads as
+  if the two were joined), named by the first two connections found on one
+  line and labelled on an include each ends on. One wire turning on the
+  other's line counts too, since it reads as a joint. Two wires that cross
+  over between facing boxes are parted from four steps between the boxes
+  up, and reported below that, as any two wires in a gap are.
   Last, the canvas: each
   renderer's `layout` also reports `ViewLayout.canvas`, the viewBox of the
   view's standalone SVG (titled and stamped, the largest of the output
@@ -1775,6 +1789,7 @@ src/
 │   │   │                #   text), fitted round what is drawn after routing
 │   │   └── route/       # orthogonal connector routing (paper §4–6)
 │   │       ├── mod.rs       # Router: build OVG once, route_all + nudge
+│   │       ├── mend.rs      # reroute wires nudging leaves on one line
 │   │       ├── geometry.rs  # Rect, Dir
 │   │       ├── visibility.rs# orthogonal visibility graph (§4)
 │   │       ├── astar.rs     # A* via the `pathfinding` crate (§5)
@@ -1941,10 +1956,27 @@ while any segment ends up past a wall, each time squeezing the
 separations on those segments a notch (`Squeeze`: the full gap, half of
 it — one grid step, so a squeezed bundle stays on grid lines — then
 none); with no gap left every segment can keep the line it was routed
-on, which is inside its walls. The routes left on one line come back
-with the wires (`Routed::together`): two of one net are a joint drawn as
-it is, two of different nets are `overlapping_wires` (see DSL
-validation). Not implemented: the
+on, which is inside its walls. Pin annotations' lanes are walls too, for
+the segments routed clear of them, but dropped before any separation is
+squeezed. Which of two segments in a channel comes first is §6.1's order,
+unless both turn off it onto one line that their ports hold, opposite
+ways: then the other order would lay them on top of each other there
+(`place::must_swap`).
+
+What nudging cannot part is **mended** (`route/mend.rs`). A segment that
+touches a port is pinned, so two wires that swap rows between facing boxes
+share a stretch of one row or the other wherever each makes its one turn.
+Where the nudged drawing has wires of two nets on one line, or one turning
+on the other, one wire of the pair is routed again shunning the other (a
+step along it costs four bends) on a refined graph with a line more
+between every two (`Ovg::refined`), then the other round it, and the whole
+drawing nudged again. Of these trials the one with least on one line, then
+fewest bends, then shortest wires is taken if it leaves strictly less than
+before, until none does. So a drawing with nothing to part is the one
+nudging gave, and one that has is a few bends richer. What stays comes
+back with the wires (`Routed::shared`) as `overlapping_wires` (see DSL
+validation). Two wires of one net on one line are a joint, drawn as it is
+and never mended. Not implemented: the
 paper's general branching-tree ordering (pseudo-direction + split
 points) and alley-midpoint recentring. Revisit if a view needs them.
 
@@ -1964,6 +1996,8 @@ map. Two choices settle the ties a symmetric layout produces:
   channels, and the separation constraints built from them, come in the
   order the routes (in connection order) first reach them; the solver
   breaks equal violations by constraint order.
+- **Mending** tries the pairs left on one line in connection order, the
+  later wire first, and takes the first of equally good trials.
 - **Off-view references** are fitted in port order (boxes in include
   order, ports in side order, then the enclosure), each against those
   before it; they never feed back into routing.

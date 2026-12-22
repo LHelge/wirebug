@@ -351,35 +351,32 @@ impl SchematicRenderer {
 /// name the wire that has no route.
 fn route(router: &Router, connections: &[Connection<'_>], grid: Grid) -> ViewResult<Routed> {
     let pairs: Vec<_> = connections.iter().map(|c| (c.a, c.b)).collect();
+    let nets = Connection::net_ids(connections);
     // Spread parallel wires in a shared channel by the port pitch (two
     // steps), so a nudged bundle matches the spacing of the ports it fans
     // out from rather than packing twice as tight.
-    router.route_all(&pairs, grid.pitch()).map_err(|unrouted| {
-        let [from, to] = connections[unrouted.pair].ends();
-        ViewErrorKind::RouteFailed { from, to }
-    })
+    router
+        .route_all(&pairs, &nets, grid.pitch())
+        .map_err(|unrouted| {
+            let [from, to] = connections[unrouted.pair].ends();
+            ViewErrorKind::RouteFailed { from, to }
+        })
 }
 
 /// The pairs of nets `routed` (one wire per connection) draws so that they
-/// cannot be told apart: a wire of each left on one line by a channel with
-/// no room to hold them apart. Each pair of nets is named once, by the
-/// first two such connections, in connection order.
-///
-/// Wires of one net on one line are a joint drawn as it is. And two nets
-/// that only run a stretch of one port row (a plain crossover between
-/// facing boxes does) are not reported: no room given to the view pulls
-/// those apart.
+/// cannot be told apart: a wire of each on one line, or turning on the
+/// other's ([`Routed::shared`]). Each pair of nets is named once, by the first two
+/// such connections, in connection order.
 fn overlapping_nets(connections: &[Connection<'_>], routed: &Routed) -> Vec<(usize, usize)> {
-    let nets = Connection::nets(connections);
-    let net_of = |connection: usize| nets.iter().position(|net| net.contains(&connection));
+    let nets = Connection::net_ids(connections);
     let mut seen = Vec::new();
     routed
-        .together
+        .shared
         .iter()
         .copied()
         .filter(|&(a, b)| {
-            let pair = (net_of(a), net_of(b));
-            pair.0 != pair.1 && !seen.contains(&pair) && {
+            let pair = (nets[a].min(nets[b]), nets[a].max(nets[b]));
+            !seen.contains(&pair) && {
                 seen.push(pair);
                 true
             }
