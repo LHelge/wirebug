@@ -2,10 +2,10 @@
 id: ygw
 title: Tight schematic wiring and repeated designators
 type: epic
-status: open
+status: done
 priority: P2
 created: "2026-12-22T18:40:30.086525486Z"
-updated: "2026-12-22T18:40:30.086525486Z"
+updated: "2026-12-22T19:20:14.301180269Z"
 tags:
   - render
   - dsl
