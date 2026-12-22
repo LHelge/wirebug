@@ -292,6 +292,8 @@ pub(super) fn render_off_view(reference: &OffView) -> Group {
 /// never visually cuts the crossed wire: half the code's rendered width
 /// plus the halo.
 const CROSSING_CLEARANCE: f64 = 14.0;
+/// The halo's reach beyond a code's glyphs.
+const CODE_HALO: f64 = 1.5;
 /// Along-track clearance between two codes (centre to centre), so codes on
 /// parallel wires in a shared channel don't stack into a blur.
 const CODE_CLEARANCE: f64 = 26.0;
@@ -316,6 +318,16 @@ impl CodeObstacle {
         Self {
             at,
             clearance: CROSSING_CLEARANCE,
+        }
+    }
+
+    /// A crossing as an obstacle to a code of `color`, which keeps clear by
+    /// just its own half length and the halo: for a code that must find room
+    /// beside a pin annotation, where [`CROSSING_CLEARANCE`] may leave none.
+    fn crossing_beside(at: Point, color: &WireColor) -> Self {
+        Self {
+            at,
+            clearance: CODE_FONT.width(&color.code()) / 2.0 + CODE_HALO,
         }
     }
 
@@ -436,7 +448,7 @@ pub(super) fn code_anchors(
         }
         let obstacles: Vec<CodeObstacle> = crossings[i]
             .iter()
-            .map(|&p| CodeObstacle::crossing(p))
+            .map(|&p| CodeObstacle::crossing_beside(p, colors[i]))
             .chain(
                 anchors
                     .iter()
@@ -743,6 +755,20 @@ mod tests {
             "{:?}",
             moved.at
         );
+    }
+
+    #[test]
+    fn a_code_fits_between_a_crossing_and_a_pin_annotation() {
+        let red = WireColor::from("red");
+        // A short wire, crossed near its start, with an annotation over
+        // each end: what is left holds the code and little more.
+        let wire = vec![p(0.0, 0.0), p(100.0, 0.0)];
+        let crossing = vec![p(40.0, -50.0), p(40.0, 50.0)];
+        let ends = [area(0.0, -14.0, 28.0, -3.0), area(57.0, -14.0, 100.0, -3.0)];
+        let anchors = code_anchors(&[wire, crossing], &[&red, &red], &ends, &[]);
+        let code = anchors[0].as_ref().expect("a code").extent(&red);
+        assert!(ends.iter().all(|text| !code.overlaps(text)), "{code:?}");
+        assert!(code.origin.x > 40.0, "off the crossing: {code:?}");
     }
 
     #[test]
