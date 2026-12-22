@@ -2,10 +2,10 @@
 id: dag
 title: "Clear the P1 and P2 backlog: hidden wires, silent mistakes, double-counted conductors"
 type: epic
-status: open
+status: done
 priority: P1
 created: "2026-12-22T15:51:52.549467615Z"
-updated: "2026-12-22T15:51:52.549467615Z"
+updated: "2026-12-22T17:46:19.876158073Z"
 tags:
   - render
   - dsl
