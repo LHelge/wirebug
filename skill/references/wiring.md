@@ -22,6 +22,7 @@ wire red 0.5 "12V" [fuses.ecu, ecu.b_pos] {
 - Ends: two or more (`wire_arity`), each once per wire (`duplicate_endpoint`): `inst.port` (a `pub` port, or an inline's port), or a bare name (an own port, or a splice). Two wires on one port: a double crimp.
 - More than two ends is a shared rail (bus, ground, parallel coils on one enable): every end is joined and the branch point is left to the build. A physical joint is a `splice`; there is no other junction element.
 - Body, in place of `;`: `length`, `type: "<string>";`, `part: "<string>";`, each optional and once. Other keys `unknown_cable_property`, repeats `duplicate_cable_property`, wrong kind `cable_property_type`. On a rail `length` is the whole rail's.
+- Wire-through: a component's own wire from a `pub` port on no connector (`wire orange 50 [hv_pos, pack.hv_pos];`) and the one wire outside that ends on the port are one conductor. `wirebug export` lists and counts it once, with color, gauge, length, `type` and `part` from the outermost wire: set them there, and repeat the same color and gauge inside (the wire list's `differences` shows any that differ). Two wires on the port on one side, or a cable inside, are not joined.
 - Length: positive (`invalid_length`); bare is metres; units `m`, `cm`, `mm` written directly after the number (`150mm`; `2 m` is a syntax error; others `unknown_length_unit`).
 
 ## Cables

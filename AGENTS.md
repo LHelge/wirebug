@@ -87,10 +87,10 @@ redesign each when it lands.
   Shared rails stay valid loose multi-endpoint wires; `cable` conductors
   stay point-to-point.
 - Port re-export aliases (`pub port x "X" = inner.port;` — a pure boundary
-  mapping with no wire). Decided against for now (2026-06): the wire-through
-  pattern stays; revisit when a BOM view makes invented color/gauge on
-  zero-length boundary wires actually hurt — the BOM export now counts
-  these wires and flags them (its `boundary` column).
+  mapping with no wire). Decided against (2026-06, again 2026-12): the
+  wire-through pattern stays, and the build tables join a boundary wire
+  with the conductor it continues into one row (`src/export/join.rs`), so
+  its invented color and gauge are not counted.
 
 ## Coding practices
 

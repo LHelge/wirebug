@@ -1,13 +1,14 @@
 ---
 id: dag.u6
 title: Revisit port re-export aliases now that the BOM counts boundary wires
-status: open
+status: done
 priority: P2
 created: "2026-11-21T11:25:48.469161270Z"
-updated: "2026-12-22T15:51:52.647542865Z"
+updated: "2026-12-22T17:23:55.455947777Z"
 tags:
   - dsl
   - export
+attempts: 1
 ---
 
 ## Summary
