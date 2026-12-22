@@ -137,7 +137,9 @@ pub struct ConnectorType {
     pub name: Spanned<Ident>,
     pub description: Spanned<String>,
     pub properties: Vec<ConnectorProperty>,
-    pub layout: Option<ConnectorLayout>,
+    /// The body's `layout` blocks. A type takes at most one; validate
+    /// reports the rest.
+    pub layouts: Vec<ConnectorLayout>,
     pub span: Span,
 }
 
@@ -147,6 +149,15 @@ pub struct ConnectorType {
 pub enum ConnectorLayout {
     Grid(ConnectorGridLayout),
     Face(ConnectorFaceLayout),
+}
+
+impl ConnectorLayout {
+    pub fn span(&self) -> Span {
+        match self {
+            ConnectorLayout::Grid(layout) => layout.span,
+            ConnectorLayout::Face(layout) => layout.span,
+        }
+    }
 }
 
 /// `layout grid { rows: N; cols: N; [numbering: <mode>;] }`.

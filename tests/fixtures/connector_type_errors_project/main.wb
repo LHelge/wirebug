@@ -1,0 +1,33 @@
+// Each connector type of components/connectors.wb is wrong in one way but
+// `Noted`, whose keys are free-form notes. `Unplaced` is wrong too, though
+// nothing places it.
+
+use Misnumbered from "components/connectors.wb";
+use Missized    from "components/connectors.wb";
+use Twofaced    from "components/connectors.wb";
+use Noted       from "components/connectors.wb";
+
+component Ecu {
+    connector x1: Misnumbered {
+        pub port a "A" pin 1;
+    }
+
+    connector x2: Missized {
+        pub port b "B" pin 1;
+    }
+
+    connector x3: Twofaced {
+        pub port c "C" pin 1;
+    }
+
+    connector x4: Noted {
+        pub port d "D" pin 1;
+    }
+}
+
+view pinout "Ecu" {
+    include x1 at (0, 0);
+    include x2 at (20, 0);
+    include x3 at (40, 0);
+    include x4 at (60, 0);
+}

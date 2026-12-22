@@ -16,7 +16,8 @@ use svg::Document;
 use svg::node::element::{Group, Line, Path, Rectangle, Style, Text, Title};
 
 use crate::dsl::ir::{
-    Connector, ConnectorLayout, ConnectorName, Design, Include, Instance, Pin, View, WireColor,
+    CavitySize, Connector, ConnectorLayout, ConnectorName, Design, GridNumbering, Include,
+    Instance, Pin, View, WireColor,
 };
 use crate::error::{ViewErrorKind, ViewResult};
 use crate::export::{PinTable, PinTables};
@@ -409,8 +410,8 @@ impl Face {
     fn from_connector(connector: &Connector, subject: &Instance) -> Option<Self> {
         match connector.layout.as_ref()? {
             ConnectorLayout::Grid(layout) => {
-                let numbering = GridNumbering::from(layout.numbering.as_deref());
-                let cells = numbering
+                let cells = layout
+                    .numbering
                     .positions(layout.rows, layout.cols)
                     .into_iter()
                     .enumerate()
@@ -463,7 +464,7 @@ impl Face {
                             label: port.map(|p| p.label.clone()),
                             x: (cavity.x as u32).saturating_sub(min_x),
                             y: (cavity.y as u32).saturating_sub(min_y),
-                            size: cavity.size.clone(),
+                            size: cavity.size,
                         }
                     })
                     .collect::<Vec<_>>();
@@ -495,24 +496,8 @@ impl Face {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GridNumbering {
-    RowMajor,
-    OddEven,
-    Clockwise,
-    CounterClockwise,
-}
-
 impl GridNumbering {
-    fn from(value: Option<&str>) -> Self {
-        match value {
-            Some("odd_even") => Self::OddEven,
-            Some("clockwise") => Self::Clockwise,
-            Some("counter_clockwise") => Self::CounterClockwise,
-            _ => Self::RowMajor,
-        }
-    }
-
+    /// The slot (column, row) of each pin of the grid, in pin order.
     fn positions(self, rows: u32, cols: u32) -> Vec<(u32, u32)> {
         match self {
             Self::RowMajor => row_major_positions(rows, cols),
@@ -638,14 +623,14 @@ struct Cell {
     label: Option<String>,
     x: u32,
     y: u32,
-    size: Option<String>,
+    size: Option<CavitySize>,
 }
 
 impl Cell {
     fn span(&self) -> u32 {
-        match self.size.as_deref() {
-            Some("large") => 2,
-            _ => 1,
+        match self.size {
+            Some(CavitySize::Large) => 2,
+            None => 1,
         }
     }
 

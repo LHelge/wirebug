@@ -626,15 +626,18 @@ fn connector_type_properties(
         .collect()
 }
 
+/// A numbering or a cavity size with no meaning is validate's error, and so
+/// is a second layout, so a design built past one is never drawn.
 fn connector_type_layout(connector_type: &ast::ConnectorType) -> Option<ConnectorLayout> {
-    match connector_type.layout.as_ref()? {
+    match connector_type.layouts.first()? {
         ast::ConnectorLayout::Grid(layout) => Some(ConnectorLayout::Grid(ConnectorGridLayout {
             rows: layout.rows.node,
             cols: layout.cols.node,
             numbering: layout
                 .numbering
                 .as_ref()
-                .map(|n| n.node.as_str().to_string()),
+                .and_then(|n| n.node.as_str().parse().ok())
+                .unwrap_or_default(),
         })),
         ast::ConnectorLayout::Face(layout) => Some(ConnectorLayout::Face(ConnectorFaceLayout {
             cavities: layout
@@ -644,7 +647,10 @@ fn connector_type_layout(connector_type: &ast::ConnectorType) -> Option<Connecto
                     pin: crate::dsl::ir::Pin(cavity.pin.node),
                     x: cavity.x.node,
                     y: cavity.y.node,
-                    size: cavity.size.as_ref().map(|s| s.node.as_str().to_string()),
+                    size: cavity
+                        .size
+                        .as_ref()
+                        .and_then(|s| s.node.as_str().parse().ok()),
                 })
                 .collect(),
         })),
@@ -654,7 +660,7 @@ fn connector_type_layout(connector_type: &ast::ConnectorType) -> Option<Connecto
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsl::ir::{Length, Screened, ShieldTermination, WireEnd};
+    use crate::dsl::ir::{CavitySize, GridNumbering, Length, Screened, ShieldTermination, WireEnd};
     use crate::dsl::project::load;
     use crate::dsl::resolve::resolve;
 
@@ -1166,7 +1172,7 @@ mod tests {
             Some(ConnectorLayout::Grid(ConnectorGridLayout {
                 rows: 1,
                 cols: 2,
-                numbering: Some("row_major".to_string()),
+                numbering: GridNumbering::RowMajor,
             }))
         );
         assert_eq!(
@@ -1182,6 +1188,52 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_layout_carries_its_numbering_and_cavity_sizes() {
+        let layout_of = |body: &str| {
+            let (design, problems) = elaborate_files(&[(
+                "main.wb",
+                &format!(
+                    "connector_type t \"T\" {{ {body} }}
+                     component m {{ connector x1: t {{ pub port a \"A\" pin 1; }} }}\n"
+                ),
+            )]);
+            assert!(problems.is_empty(), "{problems:?}");
+            let design = design.expect("elaborates");
+            let root = design.get(&design.root).expect("root");
+            root.connectors[&ConnectorName::from("x1")]
+                .layout
+                .clone()
+                .expect("layout")
+        };
+
+        for (line, numbering) in [
+            ("", GridNumbering::RowMajor),
+            ("numbering: row_major;", GridNumbering::RowMajor),
+            ("numbering: odd_even;", GridNumbering::OddEven),
+            ("numbering: clockwise;", GridNumbering::Clockwise),
+            (
+                "numbering: counter_clockwise;",
+                GridNumbering::CounterClockwise,
+            ),
+        ] {
+            let ConnectorLayout::Grid(grid) =
+                layout_of(&format!("layout grid {{ rows: 2; cols: 2; {line} }}"))
+            else {
+                panic!("expected a grid layout");
+            };
+            assert_eq!(grid.numbering, numbering, "{line:?}");
+        }
+
+        let ConnectorLayout::Face(face) =
+            layout_of("layout face { cavity 1 at (0, 0) size large; cavity 2 at (2, 0); }")
+        else {
+            panic!("expected a face layout");
+        };
+        let sizes: Vec<_> = face.cavities.iter().map(|c| c.size).collect();
+        assert_eq!(sizes, [Some(CavitySize::Large), None]);
     }
 
     #[test]

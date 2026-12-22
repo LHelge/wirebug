@@ -9,7 +9,7 @@
 use miette::{Diagnostic, NamedSource, SourceSpan};
 use thiserror::Error;
 
-use crate::dsl::ir::LengthUnit;
+use crate::dsl::ir::{CavitySize, GridNumbering, LengthUnit};
 
 #[derive(Debug, Error, Diagnostic)]
 pub enum Problem {
@@ -1066,6 +1066,60 @@ pub enum Problem {
         at: SourceSpan,
     },
 
+    /// A `layout grid` whose `numbering` is no numbering mode.
+    #[error("unknown grid numbering `{found}`")]
+    #[diagnostic(
+        code(wirebug::unknown_grid_numbering),
+        help(
+            "the numbering is one of {}; leave the line out for `{}`",
+            GridNumbering::listed(),
+            GridNumbering::default()
+        )
+    )]
+    UnknownGridNumbering {
+        found: String,
+        #[source_code]
+        src: NamedSource<String>,
+        #[label("not a numbering mode")]
+        at: SourceSpan,
+    },
+
+    /// A cavity of a `layout face` whose `size` is no cavity size.
+    #[error("unknown cavity size `{found}`")]
+    #[diagnostic(
+        code(wirebug::unknown_cavity_size),
+        help(
+            "the only size is {}, two by two slots; leave `size` out for a cavity of one slot",
+            CavitySize::listed()
+        )
+    )]
+    UnknownCavitySize {
+        found: String,
+        #[source_code]
+        src: NamedSource<String>,
+        #[label("not a cavity size")]
+        at: SourceSpan,
+    },
+
+    /// A `connector_type` body holds a second `layout` block: a housing has
+    /// one face.
+    #[error("connector type `{name}` has more than one layout")]
+    #[diagnostic(
+        code(wirebug::duplicate_connector_layout),
+        help(
+            "a connector type takes at most one `layout grid` or `layout face`; keep one of them"
+        )
+    )]
+    DuplicateConnectorLayout {
+        name: String,
+        #[source_code]
+        src: NamedSource<String>,
+        #[label("another layout here")]
+        at: SourceSpan,
+        #[label("first layout here")]
+        first: SourceSpan,
+    },
+
     /// A harness include names a connector designator that the included
     /// instance's type doesn't declare.
     #[error("unknown connector `{name}`{on}")]
@@ -1866,6 +1920,9 @@ impl Problem {
             | Problem::InvalidGauge { .. }
             | Problem::InvalidLength { .. }
             | Problem::UnknownLengthUnit { .. }
+            | Problem::UnknownGridNumbering { .. }
+            | Problem::UnknownCavitySize { .. }
+            | Problem::DuplicateConnectorLayout { .. }
             | Problem::WrongIncludeForm { .. }
             | Problem::UnknownViewKind { .. }
             | Problem::DuplicateViewItem { .. }

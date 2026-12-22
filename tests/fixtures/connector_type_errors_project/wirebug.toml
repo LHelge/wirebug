@@ -1,0 +1,5 @@
+[project]
+name = "connector-type-errors-project"
+version = "0.1.0"
+description = "Check fixture: connector types with an unknown grid numbering, an unknown cavity size and a second layout"
+revision = "fixture"

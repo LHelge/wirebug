@@ -847,6 +847,16 @@ impl fmt::Display for Length {
     }
 }
 
+/// The words of a closed set, as a sentence lists them: `` `m`, `cm` or
+/// `mm` ``.
+fn listed(words: &[impl fmt::Display]) -> String {
+    let words: Vec<String> = words.iter().map(|word| format!("`{word}`")).collect();
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => words.concat(),
+    }
+}
+
 /// A unit a length may be written in, as a suffix touching its number
 /// (`150mm`). A bare number is in metres.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -871,11 +881,7 @@ impl LengthUnit {
 
     /// Every unit's symbol, as a sentence lists them: `` `m`, `cm` or `mm` ``.
     pub fn listed() -> String {
-        let symbols: Vec<String> = Self::ALL.iter().map(|u| format!("`{u}`")).collect();
-        match symbols.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
-            _ => symbols.concat(),
-        }
+        listed(&Self::ALL)
     }
 
     fn micrometres(self) -> u64 {
@@ -1000,7 +1006,62 @@ pub enum ConnectorLayout {
 pub struct ConnectorGridLayout {
     pub rows: u32,
     pub cols: u32,
-    pub numbering: Option<String>,
+    pub numbering: GridNumbering,
+}
+
+/// How the pin numbers walk a grid layout (`numbering: <mode>;`), as seen
+/// from the harness side.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GridNumbering {
+    /// Left to right along each row, then the next row down.
+    #[default]
+    RowMajor,
+    /// Down each column, then the next column to the right.
+    OddEven,
+    Clockwise,
+    CounterClockwise,
+}
+
+impl GridNumbering {
+    /// Every mode, in the order the diagnostics and completion list them.
+    pub const ALL: [Self; 4] = [
+        Self::RowMajor,
+        Self::OddEven,
+        Self::Clockwise,
+        Self::CounterClockwise,
+    ];
+
+    /// The name the mode is written as.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RowMajor => "row_major",
+            Self::OddEven => "odd_even",
+            Self::Clockwise => "clockwise",
+            Self::CounterClockwise => "counter_clockwise",
+        }
+    }
+
+    /// Every mode's name, as a sentence lists them.
+    pub fn listed() -> String {
+        listed(&Self::ALL)
+    }
+}
+
+impl fmt::Display for GridNumbering {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for GridNumbering {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.as_str() == s)
+            .ok_or(())
+    }
 }
 
 /// Explicit physical connector face layout.
@@ -1015,7 +1076,49 @@ pub struct ConnectorCavity {
     pub pin: Pin,
     pub x: f64,
     pub y: f64,
-    pub size: Option<String>,
+    /// The authored size; `None` fills one slot.
+    pub size: Option<CavitySize>,
+}
+
+/// A size a cavity of a face layout may be written with (`size large`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CavitySize {
+    /// Two by two slots.
+    Large,
+}
+
+impl CavitySize {
+    /// Every size, in the order the diagnostics and completion list them.
+    pub const ALL: [Self; 1] = [Self::Large];
+
+    /// The name the size is written as.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Large => "large",
+        }
+    }
+
+    /// Every size's name, as a sentence lists them.
+    pub fn listed() -> String {
+        listed(&Self::ALL)
+    }
+}
+
+impl fmt::Display for CavitySize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for CavitySize {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|size| size.as_str() == s)
+            .ok_or(())
+    }
 }
 
 /// A connector metadata property value.

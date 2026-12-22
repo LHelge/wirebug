@@ -1,0 +1,36 @@
+connector_type Misnumbered "Misnumbered 4p" {
+    layout grid {
+        rows:      2;
+        cols:      2;
+        numbering: zigzag;
+    }
+}
+
+connector_type Missized "Missized 2p" {
+    layout face {
+        cavity 1 at (0, 0) size large;
+        cavity 2 at (2, 0) size huge;
+    }
+}
+
+connector_type Twofaced "Twofaced 2p" {
+    layout grid {
+        rows: 1;
+        cols: 2;
+    }
+    layout face {
+        cavity 1 at (0, 0);
+    }
+}
+
+connector_type Noted "Noted 2p" {
+    part:     "N-2P";
+    plating:  "tin";
+    cavities: 2;
+}
+
+connector_type Unplaced "Unplaced 1p" {
+    layout face {
+        cavity 1 at (0, 0) size small;
+    }
+}

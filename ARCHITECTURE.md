@@ -1549,7 +1549,17 @@ ground wire). A second `shield` in one cable body or one `twisted { }`
 group (`duplicate_shield`, on both statements, the message naming the cable
 or the pair), and a shield listing more than two ends (`shield_arity`, on
 the statement: a screen, like a conductor, runs end to end), are errors;
-the shield ends resolve in resolve like wire endpoints. As warnings: a
+the shield ends resolve in resolve like wire endpoints. A `connector_type`'s
+layout (`validate_layouts`, over every registered type, placed or not): a
+`numbering` that is no `ir::GridNumbering` (`unknown_grid_numbering`, on
+the mode), a cavity `size` that is no `ir::CavitySize`
+(`unknown_cavity_size`, on the size), each help listing the accepted
+names from the enum, and every `layout` after the first
+(`duplicate_connector_layout`, on both blocks; the AST keeps them all in
+`ConnectorType.layouts`) are errors, as an unknown side or view kind and a
+second shield are. The IR holds the enums, so the pinout renderer has no
+unknown name to fall back from. A `connector_type`'s other keys than `part`
+are free-form notes, on purpose not checked. As warnings: a
 cable with no conductors (`empty_cable`; a shield is no conductor), a
 splice fewer than two conductors of its merged component end on
 (`splice_joins_nothing`, on its name; two is a butt splice;

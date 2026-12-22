@@ -16,7 +16,7 @@ use lsp_types::{CompletionItem, CompletionItemKind, CompletionTextEdit, Range, T
 
 use super::line_index::LineIndex;
 use crate::dsl::diagnostics::{PropertyKind, PropertyOwner};
-use crate::dsl::ir::{ColorName, LengthUnit};
+use crate::dsl::ir::{CavitySize, ColorName, GridNumbering, LengthUnit};
 use crate::dsl::lex::{LexError, Token, lex, significant};
 use crate::dsl::project::{Project, relative_path};
 use crate::dsl::resolve::Resolved;
@@ -24,7 +24,6 @@ use crate::dsl::span::FileId;
 
 const SIDES: [&str; 4] = ["north", "east", "south", "west"];
 const VIEW_KINDS: [&str; 3] = ["schematic", "harness", "pinout"];
-const NUMBERING_MODES: [&str; 4] = ["row_major", "odd_even", "clockwise", "counter_clockwise"];
 
 /// Key of a merged component in [`CompletionIndex::components`]. Stable
 /// only within one index build.
@@ -758,7 +757,7 @@ impl CompletionIndex {
             },
             Some(Block::LayoutGrid) => {
                 if cursor.after(&[Token::Numbering, Token::Colon]) {
-                    return constants(&NUMBERING_MODES);
+                    return constants(&GridNumbering::ALL.map(GridNumbering::as_str));
                 }
                 if cursor.at_statement_start() {
                     return ["rows", "cols", "numbering"]
@@ -769,7 +768,7 @@ impl CompletionIndex {
                 Vec::new()
             }
             Some(Block::LayoutFace) => match cursor.tail() {
-                [.., Token::Size] => constants(&["large"]),
+                [.., Token::Size] => constants(&CavitySize::ALL.map(CavitySize::as_str)),
                 [.., Token::RParen] => keywords(&["size"]),
                 _ if cursor.at_statement_start() => keywords(&["cavity"]),
                 _ => Vec::new(),
@@ -1732,7 +1731,10 @@ mod tests {
             &[LAMP, MAIN],
             "connector_type C \"c\" {\n    layout grid {\n        numbering: ‸\n    }\n}\n",
         );
-        assert_eq!(labels, NUMBERING_MODES);
+        assert_eq!(
+            labels,
+            ["row_major", "odd_even", "clockwise", "counter_clockwise"]
+        );
     }
 
     #[test]
