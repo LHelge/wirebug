@@ -30,8 +30,9 @@ component Ecu {
 `connector <name> ["<description>"] { <port>* }`. The name, the connector's
 **designator**, is required: it is how harness and pinout views include
 the connector (`include ecu.x1`). Designators are unique within a
-component (`duplicate_connector_name`). The description, which is
-optional, says what the housing is, for a reader.
+component, across all its [`extend`](projects.md#extend) parts
+(`duplicate_connector_name`). The description, which is optional, says
+what the housing is, for a reader.
 
 The body holds [ports](components.md#ports) and nothing else; `pub` and
 private ports may mix. A connector may leave a port without a pin, when

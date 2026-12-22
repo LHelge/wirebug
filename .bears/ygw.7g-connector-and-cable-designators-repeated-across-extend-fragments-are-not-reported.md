@@ -1,13 +1,14 @@
 ---
 id: ygw.7g
 title: Connector and cable designators repeated across extend fragments are not reported
-status: open
+status: done
 priority: P2
 created: "2026-12-22T17:02:42.322826597Z"
-updated: "2026-12-22T18:40:30.106786157Z"
+updated: "2026-12-22T18:44:03.281870365Z"
 tags:
   - dsl
   - check
+attempts: 1
 ---
 
 ## Summary

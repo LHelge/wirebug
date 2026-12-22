@@ -55,7 +55,7 @@ component Ecu {
 }
 ```
 
-- `connector <name> ["<description>"] { <port>* }` describes the housing in place; `connector <name>: <Type> { <port>* }` uses a connector type in scope (`undefined_connector_type`). The name is the **designator**, required and unique per component (`duplicate_connector_name`); views include it as `inst.x1`. The body holds only ports, `pub` and private mixed.
+- `connector <name> ["<description>"] { <port>* }` describes the housing in place; `connector <name>: <Type> { <port>* }` uses a connector type in scope (`undefined_connector_type`). The name is the **designator**, required and unique per component, `extend` parts included (`duplicate_connector_name`); views include it as `inst.x1`. The body holds only ports, `pub` and private mixed.
 - Pins are positive integers (`invalid_pin`); a pin belongs to one port per connector (`duplicate_connector_pin`). A pin on a port outside any connector warns (`bare_port_pin`).
 - `connector_type <Name> "<description>" { … }` is top level and `use`-importable; the description is required. Its body: `key: value;` lines (string or number; `part` is shown on drawings and the BOM, any other key is a free-form note, unchecked and shown nowhere, so mind the spelling of `part`) and at most one layout (`duplicate_connector_layout`). Without a layout a pinout view draws the table only.
 - Layouts are seen **from the harness side** (wire entry): mirror a mating-face datasheet drawing.
