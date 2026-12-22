@@ -1026,20 +1026,25 @@ path per layer (`Cubic::chain_d`, class `cable-wire`, in a
 `<g class="cable">`).
 
 **Conductors within one column** (`harness/column.rs`). When the two ends'
-nodes overlap in x (`Anchors::shared_column`: tables one above the other;
-a splice counts by its dot), a flexed curve would run behind their own
+nodes overlap in x and not in y (`Anchors::shared_column`: tables one
+above the other, not two that touch side by side; a splice counts by its
+dot), a flexed curve would run behind their own
 tables, so the conductor takes a `Detour` instead: straight stretches with
 rounded corners, out of each pin horizontally and down a **lane beside the
-column**. `ColumnRouter` places each lane `COLUMN_LEAD` outside every box
-of that column (tables, splices and cable boxes between the ends included)
-and `COLUMN_PITCH` from any other lane at the same height; the conductors
-that span least go first, nearest the column. Facing follows from it
+column**. `ColumnRouter` takes the nearest lane outside both ends' boxes
+that no box of the view (table, splice or cable box) stands in:
+`COLUMN_LEAD` out and `COLUMN_PITCH` from any other lane at the same
+height, or packed tighter in a narrow gap; the conductors that span least
+go first, nearest the column. When a box is level with a pin and in the
+way to that lane, each end takes a lane of its own instead (down the gap
+before that box) and the two are joined by a crossing between boxes
+(`Run::Crossing`). Facing follows from it
 (`face_pins`, `settle_columns`): such a loose wire has no left or right of
 its own, so its pins leave by the side another conductor turned either of
 them to, down a chain of links too, and otherwise by the column's outer
-side, away from the spine and the leads there. Two pins turned opposite
-ways are joined by a lane each side and a crossing in the gap below the
-upper table (`Run::Crossing`). The wire is a `LooseRoute::Column` (the
+side, away from the spine and the leads there, or by the inner side when
+only that one has a clear way out of both pins. Two pins turned opposite
+ways are joined by a lane each side and a crossing too. The wire is a `LooseRoute::Column` (the
 other two are `Direct` and `Spine`), and never takes a lane on the spine;
 its annotation is written along the lane, turned upward
 (`AnnotationSpot.upward`, a `transform` on the text), centred between the
@@ -1048,9 +1053,11 @@ conductor within a column still runs through its box: its pins face the
 spine, or, when the spine runs through the column itself, the upper pin
 faces West and the lower East, and a lead that would run behind its table
 or cross the box is a detour of its own (`CableStrand::left_detour`,
-`right_detour`). Detours count in the viewBox. A detour clears its own
-column only: connectors, cable boxes and leads beside that column are not
-avoided, and a drain's lead is always one flexed curve.
+`right_detour`), the way back from the box's far edge to a column beside
+the spine among them. Detours count in the viewBox. They run behind no box
+unless the boxes leave no lane or crossing of this shape, when the wire
+crosses what is in the way; other conductors are not avoided, and a
+drain's lead is always one flexed curve.
 
 Every other wire segment is one horizontally-flexed cubic bezier (`bezier.rs::flex`,
 `FLEX = 0.4`): a cabled conductor is lead-in → straight box run → lead-out,

@@ -240,7 +240,7 @@ const LABEL_ASCENT: f64 = 9.0;
 const LABEL_DESCENT: f64 = 2.0;
 /// Half a harness wire's stroke, its black casing included: how near a
 /// wire's centre line may come to a box before the stroke touches it.
-const WIRE_HALF_WIDTH: f64 = 2.0;
+pub(super) const WIRE_HALF_WIDTH: f64 = 2.0;
 /// Points sampled along each curve when testing it against a box.
 const CURVE_SAMPLES: u32 = 64;
 
@@ -895,28 +895,47 @@ impl Anchors<'_> {
         }
     }
 
-    /// The x extent a conductor to `anchor` has to stay out of: a table's
-    /// sides, or a splice's dot (its text is drawn over any conductor).
-    fn extent(&self, anchor: Anchor) -> (f64, f64) {
+    /// What a conductor to `anchor` has to stay out of: a table, or a
+    /// splice's dot (its text is drawn over any conductor).
+    fn extent(&self, anchor: Anchor) -> Bounds {
         match anchor {
-            Anchor::Pin { node, .. } => {
-                let bounds = self.nodes[node].bounds();
-                (bounds.origin.x, bounds.right())
-            }
+            Anchor::Pin { node, .. } => self.nodes[node].bounds(),
             Anchor::Splice(splice) => {
-                let x = self.splices[splice].centre.x;
-                (x - SPLICE_DOT_RADIUS, x + SPLICE_DOT_RADIUS)
+                let Point { x, y } = self.splices[splice].centre;
+                Bounds {
+                    origin: Point::new(x - SPLICE_DOT_RADIUS, y - SPLICE_DOT_RADIUS),
+                    width: 2.0 * SPLICE_DOT_RADIUS,
+                    height: 2.0 * SPLICE_DOT_RADIUS,
+                }
             }
         }
     }
 
     /// The x extent of the column `a` and `b` sit in, one above the other,
-    /// or `None` when a wire between them has a gap to run through.
+    /// or `None` when they do not: a wire between two side by side has a gap
+    /// to run through, or the edge they touch along to meet on.
     fn shared_column(&self, a: Anchor, b: Anchor) -> Option<(f64, f64)> {
-        let ((a_left, a_right), (b_left, b_right)) = (self.extent(a), self.extent(b));
+        const EPS: f64 = 1e-6;
+        let (a, b) = (self.extent(a), self.extent(b));
         let stroke = 2.0 * WIRE_HALF_WIDTH;
-        (a_left < b_right + stroke && b_left < a_right + stroke)
-            .then(|| (a_left.min(b_left), a_right.max(b_right)))
+        let abreast = a.origin.x < b.right() + stroke && b.origin.x < a.right() + stroke;
+        let stacked = a.bottom() <= b.origin.y + EPS || b.bottom() <= a.origin.y + EPS;
+        (abreast && stacked).then(|| (a.origin.x.min(b.origin.x), a.right().max(b.right())))
+    }
+
+    /// Whether `anchor`'s way out by `side` to beyond the column's edge
+    /// there, at `column_edge`, is clear of every other table.
+    fn way_out(&self, anchor: Anchor, side: Side, column_edge: f64) -> bool {
+        let y = self.attach_y(anchor);
+        let own = self.extent(anchor);
+        self.nodes.iter().map(ConnectorNode::bounds).all(|b| {
+            let level = b.origin.y - WIRE_HALF_WIDTH < y && y < b.bottom() + WIRE_HALF_WIDTH;
+            let between = match side {
+                Side::West => b.right() <= own.origin.x && b.right() > column_edge,
+                _ => b.origin.x >= own.right() && b.origin.x < column_edge,
+            };
+            !(level && between)
+        })
     }
 
     /// `anchor` as the end of a detour whose other end leaves by `other`: a
@@ -929,16 +948,15 @@ impl Anchors<'_> {
         }
     }
 
-    /// Whether flexed leads between `anchor` and the cable box `cable` stay
-    /// out of the table `anchor` is on and meet the box at its edges: the
-    /// anchor is beside the box, and a pin faces it.
-    fn leads_clear(&self, anchor: Anchor, cable: &Bounds) -> bool {
+    /// Whether a flexed lead between `anchor` and the `edge` side of the
+    /// cable box `cable` stays out of the table `anchor` is on and of the
+    /// box: the anchor is beyond that edge, and a pin faces it.
+    fn lead_clear(&self, anchor: Anchor, cable: &Bounds, edge: Side) -> bool {
         let x = self.attach(anchor).x;
-        let (before, after) = (x <= cable.origin.x, x >= cable.right());
-        match self.side(anchor) {
-            Some(Side::West) => after,
-            Some(_) => before,
-            None => before || after,
+        let faces = |side| self.side(anchor).is_none_or(|s| s == side);
+        match edge {
+            Side::West => x <= cable.origin.x && faces(Side::East),
+            _ => x >= cable.right() && faces(Side::West),
         }
     }
 
@@ -1284,12 +1302,19 @@ impl HarnessLayout {
                         let upper_first = anchors.attach_y(w.a) <= anchors.attach_y(w.b);
                         let same_side = w.cable.is_none();
                         // A loose wire goes round the side away from the
-                        // spine, where no other conductor runs.
-                        let west = if same_side {
-                            (left + right) / 2.0 < spine_x
-                        } else {
-                            true
+                        // spine, where no other conductor runs, unless only
+                        // the other side has a clear way out from both pins.
+                        let clear = |side, edge| {
+                            [w.a, w.b]
+                                .iter()
+                                .all(|&end| anchors.way_out(end, side, edge))
                         };
+                        let west = !same_side
+                            || match (clear(Side::West, left), clear(Side::East, right)) {
+                                (true, false) => true,
+                                (false, true) => false,
+                                _ => (left + right) / 2.0 < spine_x,
+                            };
                         links.push(ColumnLink {
                             ends: if upper_first { [w.a, w.b] } else { [w.b, w.a] },
                             same_side,
@@ -1424,14 +1449,14 @@ impl HarnessLayout {
                 };
                 let entry = edge(bounds.origin.x, Side::West);
                 let exit = edge(bounds.right(), Side::East);
-                if !anchors.leads_clear(left, &bounds) {
+                if !anchors.lead_clear(left, &bounds, Side::West) {
                     requests.push(DetourRequest {
                         owner: DetourOwner::LeadIn(c, s),
                         from: anchors.detour_end(left, Side::West),
                         to: entry,
                     });
                 }
-                if !anchors.leads_clear(right, &bounds) {
+                if !anchors.lead_clear(right, &bounds, Side::East) {
                     requests.push(DetourRequest {
                         owner: DetourOwner::LeadOut(c, s),
                         from: exit,

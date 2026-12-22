@@ -1620,12 +1620,19 @@ component sys {
 
     /// Regression: a conductor between two connectors of one column was a
     /// near-vertical curve behind their tables. No conductor's path, and no
-    /// loose wire's annotation, is behind any connector any more, and the
+    /// annotation beside a column, is behind any connector any more, and the
     /// canvas keeps its margin round every path.
     #[test]
     fn conductors_within_a_column_clear_every_connector() {
         const EPS: f64 = 1e-6;
-        for title in ["Two columns", "Opposite sides", "One column"] {
+        for title in [
+            "Two columns",
+            "Opposite sides",
+            "One column",
+            "Touching neighbours",
+            "Two over one",
+            "Side cable",
+        ] {
             let layout = same_column_layout(title);
             let vb = layout.viewbox(false);
             let leads = layout.cable_boxes.iter().flat_map(|cable| {
@@ -1648,7 +1655,9 @@ component sys {
                 assert!(p.x >= vb.x + SVG_MARGIN - EPS, "{title}: {p:?}");
                 assert!(p.x <= vb.x + vb.width - SVG_MARGIN + EPS, "{title}: {p:?}");
             }
-            for wire in &layout.loose {
+            let detoured =
+                |w: &&layout::LooseWire| matches!(w.route, layout::LooseRoute::Column(_));
+            for wire in layout.loose.iter().filter(detoured) {
                 for node in &layout.nodes {
                     assert!(
                         !wire.annotation_bounds().overlaps(&node.bounds()),
@@ -1729,6 +1738,64 @@ component sys {
             );
             assert!(entry.p0.x < left, "from the left of the box");
             assert!(lead_out[0].p3.x > right, "out to its right");
+        }
+    }
+
+    /// Two tables that touch side by side share no column, whatever their x
+    /// tolerance: their pins face each other and meet on the shared edge.
+    #[test]
+    fn tables_touching_side_by_side_are_joined_across_the_edge_they_share() {
+        let layout = same_column_layout("Touching neighbours");
+        let wire = loose(&layout, "ACROSS");
+        assert_eq!(wire.route, layout::LooseRoute::Direct);
+        assert_eq!(wire.from, wire.to);
+        let [a, b] = layout.nodes.as_slice() else {
+            panic!("two tables");
+        };
+        assert_eq!(a.bounds().right(), b.origin.x, "the tables touch");
+        assert_eq!(wire.from.x, b.origin.x);
+    }
+
+    /// With another table level with a pin on one side, a wire nothing else
+    /// has turned goes round the other; one turned toward that table goes
+    /// down the gap before it.
+    #[test]
+    fn a_wire_never_passes_behind_the_table_beside_its_pin() {
+        let layout = same_column_layout("Two over one");
+        let first = loose(&layout, "FIRST");
+        assert!(column_lane(first) < first.from.x.min(first.to.x));
+        let layout::LooseRoute::Column(detour) = &loose(&layout, "THIRD").route else {
+            panic!("beside the column");
+        };
+        let two = layout.nodes.iter().find(|n| n.title == "Two");
+        let two = two.expect("node").bounds();
+        let column::Run::Crossing { y, left, .. } = detour.run else {
+            panic!("across under the table: {detour:?}");
+        };
+        assert!(left < two.origin.x && y > two.bottom());
+    }
+
+    /// Regression: the way out of a cable's box back to the column both its
+    /// ends are in was drawn over the box and its other rows.
+    #[test]
+    fn a_cable_back_to_its_own_column_goes_round_its_box() {
+        let layout = same_column_layout("Side cable");
+        let [cable] = layout.cable_boxes.as_slice() else {
+            panic!("one cable");
+        };
+        let (left, right) = (cable.origin.x, cable.bounds().right());
+        for strand in &cable.strands {
+            assert_eq!(strand.lead_in(left).len(), 1, "the way in is direct");
+            for curve in strand
+                .lead_in(left)
+                .into_iter()
+                .chain(strand.lead_out(right))
+            {
+                for i in 0..=64 {
+                    let p = curve.point_at(f64::from(i) / 64.0);
+                    assert!(!inside(cable, p), "{p:?} is over the box");
+                }
+            }
         }
     }
 

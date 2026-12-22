@@ -49,6 +49,29 @@ component Vehicle {
     }
     wire grey 0.5 "A WIRE WITH A LABEL FAR LONGER THAN THE WAY IT RUNS FROM PIN TO PIN" [top.c, bottom.c];
 
+    beside_a: Module "Beside A";
+    beside_b: Module "Beside B";
+    wire orange 1 "ACROSS" [beside_a.a, beside_b.a];
+
+    one:  Module "One";
+    two:  Module "Two";
+    wide: Wide   "Wide";
+    far:  Module "Far";
+    wire red   1 "FIRST"  [one.a,  wide.a];
+    wire blue  1 "SECOND" [two.a,  wide.b];
+    wire green 1 "THIRD"  [one.b,  wide.c];
+    wire green 1 "ON"     [wide.c, far.a];
+
+    door:  Module "Door";
+    lock:  Module "Lock";
+    hub:   Module "Hub";
+    relay: Module "Relay";
+    cable door_lock "Lock" {
+        wire red   1 "C1" [door.a, lock.a];
+        wire black 1 "C2" [door.b, lock.b];
+    }
+    wire white 0.5 "HUB" [door.c, hub.a, relay.a];
+
     component Module {
         connector x1 "5p" {
             pub port a "A" pin 1;
@@ -89,4 +112,28 @@ view harness "Opposite sides" {
 view harness "One column" {
     include top.x1    at (0, 0);
     include bottom.x1 at (0, 20);
+}
+
+// Tables that touch side by side are no column: the wire meets on the edge
+// they share.
+view harness "Touching neighbours" {
+    include beside_a.x1 at (0, 0);
+    include beside_b.x1 at (6, 0);
+}
+
+// Two tables over a wide one: the first has the second in its way on the
+// right, and a pin of it another conductor turns that way all the same.
+view harness "Two over one" {
+    include one.x1  at (0, 0);
+    include two.x1  at (9, 0);
+    include wide.x1 at (5, 14);
+    include far.x1  at (40, 14);
+}
+
+// A cable between the two connectors of one side column.
+view harness "Side cable" {
+    include door.x1  at (0, 0);
+    include lock.x1  at (0, 20);
+    include hub.x1   at (30, 0);
+    include relay.x1 at (30, 20);
 }

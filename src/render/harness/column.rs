@@ -3,15 +3,21 @@
 //! their own boxes, so it takes a [`Detour`] through a vertical lane beside
 //! the column instead.
 //!
-//! This is no general router: a detour clears the boxes of its own column
-//! (whatever shares the x extent of its two ends), and nothing else.
+//! This is no general router: it tries one lane past both ends, then a lane
+//! each and one crossing between them. Either way the path runs behind no
+//! box of the view; only where the boxes leave no such way does it fall back
+//! to a lane that crosses some.
 
 use super::bezier::{Cubic, FLEX, flex};
+use super::layout::WIRE_HALF_WIDTH;
 use super::{COLUMN_BEND, COLUMN_LEAD, COLUMN_PITCH, HEADER_HEIGHT};
 use crate::render::geometry::{Bounds, Point, Side};
 
 /// Slack for comparing computed positions.
 const EPS: f64 = 1e-6;
+/// How near each other, or a box, detours run where there is no room for
+/// [`COLUMN_PITCH`]: their strokes still read apart.
+const TIGHT_PITCH: f64 = 6.0;
 
 /// One end of a detour: where it attaches, the edge it leaves by, and the
 /// box it belongs to.
@@ -115,38 +121,67 @@ impl ColumnRouter {
     }
 
     /// The path from `from` to `to`, each left by its own side: through one
-    /// lane when the sides agree, else through a lane each side and across
-    /// the column between the upper box and the next one below it.
+    /// lane when the sides agree and both ends can reach it, else through a
+    /// lane each and across between boxes.
     pub(super) fn route(&mut self, from: DetourEnd, to: DetourEnd) -> Detour {
-        let column = self.column(&from.bounds, &to.bounds);
+        let one_lane = (from.side == to.side)
+            .then(|| self.free_lane(&[from, to], from.at.y, to.at.y))
+            .flatten();
+        if let Some(x) = one_lane {
+            return self.through_lane(from, to, x);
+        }
+        if let Some((from_x, y, to_x)) = self.free_crossing(&from, &to) {
+            return self.across(from, to, [from_x, to_x], y);
+        }
+        // Boxes in each other's way: keep the ends visible at least.
+        if from.side == to.side {
+            let x = self.outer_lane(&from, &to, from.side);
+            self.through_lane(from, to, x)
+        } else {
+            let lanes = [&from, &to].map(|end| self.outer_lane(&from, &to, end.side));
+            self.across(from, to, lanes, (from.at.y + to.at.y) / 2.0)
+        }
+    }
+
+    /// The path through one lane at `x`, which it takes.
+    fn through_lane(&mut self, from: DetourEnd, to: DetourEnd, x: f64) -> Detour {
         let (upper, lower) = if from.at.y <= to.at.y {
             (from, to)
         } else {
             (to, from)
         };
-        if from.side == to.side {
-            let x = self.take_lane(&column, from.side, upper.at.y, lower.at.y);
-            let rows_end = upper.bounds.bottom();
-            let rows_start = (lower.bounds.origin.y + HEADER_HEIGHT).min(lower.at.y);
-            return Detour {
-                corners: vec![
-                    from.at,
-                    Point::new(x, from.at.y),
-                    Point::new(x, to.at.y),
-                    to.at,
-                ],
-                run: Run::Lane {
-                    x,
-                    top: upper.at.y,
-                    bottom: lower.at.y,
-                    clear: (rows_end + rows_start) / 2.0,
-                },
-            };
+        self.lanes.push((x, upper.at.y, lower.at.y));
+        let rows_end = upper.bounds.bottom();
+        let rows_start = (lower.bounds.origin.y + HEADER_HEIGHT).min(lower.at.y);
+        Detour {
+            corners: vec![
+                from.at,
+                Point::new(x, from.at.y),
+                Point::new(x, to.at.y),
+                to.at,
+            ],
+            run: Run::Lane {
+                x,
+                top: upper.at.y,
+                bottom: lower.at.y,
+                clear: (rows_end + rows_start) / 2.0,
+            },
         }
-        let y = self.take_crossing(&column, &upper, &lower);
-        let mut lane =
-            |end: &DetourEnd| self.take_lane(&column, end.side, end.at.y.min(y), end.at.y.max(y));
-        let (from_x, to_x) = (lane(&from), lane(&to));
+    }
+
+    /// The path through a lane for each end and across between them at
+    /// height `y`, all of which it takes.
+    fn across(
+        &mut self,
+        from: DetourEnd,
+        to: DetourEnd,
+        [from_x, to_x]: [f64; 2],
+        y: f64,
+    ) -> Detour {
+        for (end, x) in [(from, from_x), (to, to_x)] {
+            self.lanes.push((x, end.at.y.min(y), end.at.y.max(y)));
+        }
+        self.crossings.push(y);
         Detour {
             corners: vec![
                 from.at,
@@ -164,71 +199,134 @@ impl ColumnRouter {
         }
     }
 
-    /// The boxes in the column of `a` and `b`, those two included.
-    fn column(&self, a: &Bounds, b: &Bounds) -> Vec<Bounds> {
-        let left = a.origin.x.min(b.origin.x);
-        let right = a.right().max(b.right());
-        self.boxes
-            .iter()
-            .filter(|other| other.origin.x < right && left < other.right())
-            .chain([a, b])
-            .copied()
-            .collect()
-    }
-
-    /// The x of a free lane on `side` of the column's boxes between heights
-    /// `top` and `bottom`: the nearest no other detour runs in there.
-    fn take_lane(&mut self, column: &[Bounds], side: Side, top: f64, bottom: f64) -> f64 {
-        let beside = column
-            .iter()
-            .filter(|b| b.origin.y <= bottom && top <= b.bottom());
-        let (edge, outward) = match side {
-            Side::West => (
-                beside.map(|b| b.origin.x).fold(f64::INFINITY, f64::min),
-                -1.0,
-            ),
-            _ => (
-                beside.map(Bounds::right).fold(f64::NEG_INFINITY, f64::max),
-                1.0,
-            ),
+    /// The nearest free x for a lane between the heights `a` and `b` that
+    /// every one of `ends`, all leaving by one side, reaches straight from
+    /// its box; `None` when a box is in the way of all of them.
+    fn free_lane(&self, ends: &[DetourEnd], a: f64, b: f64) -> Option<f64> {
+        let (top, bottom) = (a.min(b), a.max(b));
+        let outward = outward(ends.first()?.side);
+        // Measured outward from here on, so that both sides search alike.
+        let extent = |b: &Bounds| {
+            let (left, right) = (outward * b.origin.x, outward * b.right());
+            (left.min(right), left.max(right))
         };
-        let mut x = edge + outward * COLUMN_LEAD;
-        while let Some(&(taken, ..)) = self.lanes.iter().find(|&&(lane, lane_top, lane_bottom)| {
-            (lane - x).abs() < COLUMN_PITCH - EPS && lane_top <= bottom && top <= lane_bottom
-        }) {
-            x = taken + outward * COLUMN_PITCH;
+        let mut beside: Vec<(f64, f64)> = self
+            .boxes
+            .iter()
+            .filter(|b| b.origin.y < bottom - EPS && top < b.bottom() - EPS)
+            .map(extent)
+            .collect();
+        beside.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut edge = ends
+            .iter()
+            .map(|end| extent(&end.bounds).1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let reached = |x: f64| {
+            ends.iter()
+                .all(|end| self.level_clear(end.at.y, end.at.x, x, Some(&end.bounds)))
+        };
+        // The gaps between the boxes, from the ends outward.
+        for (near, far) in beside.into_iter().chain([(f64::INFINITY, f64::INFINITY)]) {
+            if let Some(x) = self.free_between(edge, near, outward, top, bottom) {
+                // A lane further out only has more in the way to it.
+                return reached(x).then_some(x);
+            }
+            edge = edge.max(far);
         }
-        self.lanes.push((x, top, bottom));
-        x
+        None
     }
 
-    /// The height to cross the column at: in the gap under `upper`'s box,
-    /// as near its middle as leaves other crossings clear.
-    fn take_crossing(&mut self, column: &[Bounds], upper: &DetourEnd, lower: &DetourEnd) -> f64 {
-        let top = upper.bounds.bottom();
-        let bottom = column
-            .iter()
-            .map(|b| b.origin.y)
-            .filter(|&y| y >= top - EPS)
-            .fold(f64::INFINITY, f64::min);
-        // Boxes that overlap have no gap: `check` reports the overlap.
-        let middle = if bottom.is_finite() {
-            (top + bottom) / 2.0
-        } else {
-            (upper.at.y + lower.at.y) / 2.0
+    /// The first free x in the gap from `edge` to `near` (both measured
+    /// `outward`) for a lane from `top` to `bottom`: at the usual distances
+    /// while they fit, else packed tight.
+    fn free_between(
+        &self,
+        edge: f64,
+        near: f64,
+        outward: f64,
+        top: f64,
+        bottom: f64,
+    ) -> Option<f64> {
+        let free = |x: f64, pitch: f64| {
+            self.lanes.iter().all(|&(lane, lane_top, lane_bottom)| {
+                (lane - x).abs() >= pitch - EPS || lane_top > bottom || top > lane_bottom
+            })
         };
-        let y = (0..=self.crossings.len())
-            .map(|k| COLUMN_PITCH * k as f64)
-            .flat_map(|offset| [middle + offset, middle - offset])
+        [(COLUMN_LEAD, COLUMN_PITCH), (TIGHT_PITCH, TIGHT_PITCH)]
+            .into_iter()
+            .find_map(|(lead, pitch)| {
+                // Each lane taken rules out at most two of these positions.
+                (0..=2 * self.lanes.len())
+                    .map(|k| edge + lead + pitch * k as f64)
+                    .take_while(|x| *x <= near - TIGHT_PITCH + EPS)
+                    .map(|x| outward * x)
+                    .find(|&x| free(x, pitch))
+            })
+    }
+
+    /// A lane for each end and a height to cross between them at, the
+    /// uppermost gap that has room: `(from's x, y, to's x)`.
+    fn free_crossing(&self, from: &DetourEnd, to: &DetourEnd) -> Option<(f64, f64, f64)> {
+        let (top, bottom) = (from.at.y.min(to.at.y), from.at.y.max(to.at.y));
+        let mut edges: Vec<f64> = self
+            .boxes
+            .iter()
+            .flat_map(|b| [b.origin.y, b.bottom()])
             .filter(|&y| y > top && y < bottom)
-            .find(|y| {
+            .collect();
+        edges.sort_by(f64::total_cmp);
+        let heights = edges.windows(2).flat_map(|gap| {
+            let (above, below) = (gap[0], gap[1]);
+            let middle = (above + below) / 2.0;
+            (0..=self.crossings.len())
+                .map(|k| COLUMN_PITCH * k as f64)
+                .flat_map(move |offset| [middle + offset, middle - offset])
+                .filter(move |y| y - above >= TIGHT_PITCH && below - y >= TIGHT_PITCH)
+        });
+        heights
+            .filter(|y| {
                 self.crossings
                     .iter()
                     .all(|taken| (taken - y).abs() >= COLUMN_PITCH - EPS)
             })
-            .unwrap_or(middle);
-        self.crossings.push(y);
-        y
+            .find_map(|y| {
+                let from_x = self.free_lane(&[*from], from.at.y, y)?;
+                let to_x = self.free_lane(&[*to], y, to.at.y)?;
+                self.level_clear(y, from_x, to_x, None)
+                    .then_some((from_x, y, to_x))
+            })
+    }
+
+    /// Whether a level stretch at height `y` between two x runs behind no
+    /// box but `own`, the one it leads out of, nor along the edge of one.
+    fn level_clear(&self, y: f64, a: f64, b: f64, own: Option<&Bounds>) -> bool {
+        let (left, right) = (a.min(b), a.max(b));
+        self.boxes
+            .iter()
+            .filter(|other| Some(*other) != own)
+            .all(|b| {
+                y <= b.origin.y - WIRE_HALF_WIDTH
+                    || y >= b.bottom() + WIRE_HALF_WIDTH
+                    || right <= b.origin.x + EPS
+                    || left >= b.right() - EPS
+            })
+    }
+
+    /// The x beside both ends' own boxes on `side`, whatever is there.
+    fn outer_lane(&self, from: &DetourEnd, to: &DetourEnd, side: Side) -> f64 {
+        let (a, b) = (&from.bounds, &to.bounds);
+        match side {
+            Side::West => a.origin.x.min(b.origin.x) - COLUMN_LEAD,
+            _ => a.right().max(b.right()) + COLUMN_LEAD,
+        }
+    }
+}
+
+/// The sign of x away from a box on `side` of it.
+fn outward(side: Side) -> f64 {
+    match side {
+        Side::West => -1.0,
+        _ => 1.0,
     }
 }
 
@@ -312,7 +410,7 @@ mod tests {
     #[test]
     fn ends_on_opposite_sides_cross_between_the_boxes() {
         let a = bounds(0.0, 0.0, 100.0, 60.0);
-        let between = bounds(0.0, 100.0, 100.0, 60.0);
+        let between = bounds(0.0, 110.0, 100.0, 50.0);
         let b = bounds(0.0, 200.0, 100.0, 60.0);
         let boxes = [a, between, b];
         let mut router = ColumnRouter::new(boxes.to_vec());
@@ -323,10 +421,53 @@ mod tests {
             let Run::Crossing { y, .. } = detour.run else {
                 panic!("a crossing: {detour:?}");
             };
-            assert!(y > 60.0 && y < 100.0, "in the gap under the upper box");
+            assert!(y > 60.0 && y < 110.0, "in the gap under the upper box");
             heights.push(y);
         }
         assert_ne!(heights[0], heights[1], "a height each");
+    }
+
+    /// A table beside an end, level with its pin, is not run behind: the
+    /// lane goes down the gap between the two, then across under both.
+    #[test]
+    fn a_lead_blocked_by_a_neighbour_goes_down_the_gap_before_it() {
+        let a = bounds(0.0, 0.0, 100.0, 60.0);
+        let wide = bounds(40.0, 140.0, 220.0, 60.0);
+        // Past the pin's height, and with its lower edge level with it.
+        for (down, height) in [(45.0, 90.0), (55.0, 65.0)] {
+            let neighbour = bounds(130.0, -10.0, 100.0, height);
+            let boxes = [a, neighbour, wide];
+            let mut router = ColumnRouter::new(boxes.to_vec());
+            let detour = router.route(end(a, Side::East, down), end(wide, Side::East, down));
+            assert_clears(&detour, &boxes);
+            let Run::Crossing { y, left, .. } = detour.run else {
+                panic!("a crossing: {detour:?}");
+            };
+            assert!(left > a.right() && left < neighbour.origin.x, "in the gap");
+            assert!(y > neighbour.bottom() && y < wide.origin.y);
+        }
+    }
+
+    /// In a gap too narrow for the usual distances, lanes pack closer.
+    #[test]
+    fn lanes_in_a_narrow_gap_stay_apart_and_inside_it() {
+        let (a, b) = (
+            bounds(0.0, 0.0, 100.0, 60.0),
+            bounds(0.0, 160.0, 100.0, 60.0),
+        );
+        let tall = bounds(118.0, 0.0, 100.0, 220.0);
+        let boxes = [a, b, tall];
+        let mut router = ColumnRouter::new(boxes.to_vec());
+        let lanes = [45.0, 55.0].map(|down| {
+            let detour = router.route(end(a, Side::East, down), end(b, Side::East, down));
+            assert_clears(&detour, &boxes);
+            match detour.run {
+                Run::Lane { x, .. } => x,
+                run => panic!("one lane: {run:?}"),
+            }
+        });
+        assert!(lanes[1] - lanes[0] >= TIGHT_PITCH);
+        assert!(lanes[0] > 100.0 && lanes[1] < 118.0);
     }
 
     #[test]
