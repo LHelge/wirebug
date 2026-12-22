@@ -144,10 +144,10 @@ fn solve_axis(
 
     // Wall constraints: keep every interior segment on the side of each
     // box it routed around, so nudging can't push it into the clearance.
-    // Each boundary becomes an immovable variable.
+    // Each boundary becomes an immovable variable; of those on one side of a
+    // segment only the nearest can hold it.
     let segments = vars.len();
     let mut room = vec![(f64::NEG_INFINITY, f64::INFINITY); segments];
-    let mut walls = Vec::new();
     // The same for the pin annotations' lanes, but given up for a segment
     // that has nowhere else to go.
     let mut lanes: Vec<LaneWall> = Vec::new();
@@ -161,43 +161,19 @@ fn solve_axis(
         }
         let (lo, hi) = span_at(&spans, ri, si);
         for r in obstacles {
-            if let Some((wall_pos, seg_below_wall)) = wall_for(seg.perp, lo, hi, orientation, r) {
-                let wall = vars.len();
-                vars.push(Var {
-                    desired: wall_pos,
-                    strength: Strength::Wall,
-                });
-                // `seg_below_wall` means the segment sits at a smaller
-                // coordinate than the wall, i.e. `wall - seg >= 0`.
-                if seg_below_wall {
-                    room[vi].1 = room[vi].1.min(wall_pos);
-                    walls.push(Constraint {
-                        left: vi,
-                        right: wall,
-                        gap: 0.0,
-                    });
-                } else {
-                    room[vi].0 = room[vi].0.max(wall_pos);
-                    walls.push(Constraint {
-                        left: wall,
-                        right: vi,
-                        gap: 0.0,
-                    });
-                }
+            // Below the wall means at a smaller coordinate than it.
+            match wall_for(seg.perp, lo, hi, orientation, r) {
+                Some((at, true)) => room[vi].1 = room[vi].1.min(at),
+                Some((at, false)) => room[vi].0 = room[vi].0.max(at),
+                None => {}
             }
         }
         for r in pin_lanes {
             // A segment the router sent through the lane had no better way.
             let clear = !crosses(seg.perp, lo, hi, orientation, r);
             if clear && let Some((at, below)) = wall_for(seg.perp, lo, hi, orientation, r) {
-                let wall = vars.len();
-                vars.push(Var {
-                    desired: at,
-                    strength: Strength::Wall,
-                });
                 lanes.push(LaneWall {
                     segment: vi,
-                    wall,
                     at,
                     below,
                 });
@@ -213,16 +189,41 @@ fn solve_axis(
     // it was routed on, which is inside its walls. Before any wires are
     // squeezed together the pin annotations' lanes give way.
     let positions = loop {
-        let cons: Vec<Constraint> = separations
+        let mut limits = room.clone();
+        for lane in &lanes {
+            let (low, high) = &mut limits[lane.segment];
+            if lane.below {
+                *high = high.min(lane.at);
+            } else {
+                *low = low.max(lane.at);
+            }
+        }
+        vars.truncate(segments);
+        let mut cons: Vec<Constraint> = separations
             .iter()
             .map(|s| Constraint {
                 left: s.left,
                 right: s.right,
                 gap: s.squeeze.of(gap),
             })
-            .chain(walls.iter().copied())
-            .chain(lanes.iter().map(LaneWall::constraint))
             .collect();
+        for (vi, &(low, high)) in limits.iter().enumerate() {
+            for (at, below) in [(low, false), (high, true)] {
+                if at.is_finite() {
+                    let wall = vars.len();
+                    vars.push(Var {
+                        desired: at,
+                        strength: Strength::Wall,
+                    });
+                    let (left, right) = if below { (vi, wall) } else { (wall, vi) };
+                    cons.push(Constraint {
+                        left,
+                        right,
+                        gap: 0.0,
+                    });
+                }
+            }
+        }
         let positions = vpsc::solve(&vars, &cons);
         let past_a_wall: Vec<bool> = (0..segments)
             .map(|vi| positions[vi] < room[vi].0 - EPS || positions[vi] > room[vi].1 + EPS)
@@ -330,26 +331,12 @@ fn port_turns(segments: &[Segment], raw: &RawRoute, i: usize) -> [Option<PortTur
 /// on its near edge.
 struct LaneWall {
     segment: usize,
-    wall: usize,
     at: f64,
     /// Whether the segment lies at smaller coordinates than the wall.
     below: bool,
 }
 
 impl LaneWall {
-    fn constraint(&self) -> Constraint {
-        let (left, right) = if self.below {
-            (self.segment, self.wall)
-        } else {
-            (self.wall, self.segment)
-        };
-        Constraint {
-            left,
-            right,
-            gap: 0.0,
-        }
-    }
-
     /// Whether a segment at `position` is past the wall, inside the lane.
     fn is_passed_by(&self, position: f64) -> bool {
         if self.below {

@@ -8,9 +8,11 @@ component Rig {
     bottom: Unit "Bottom";
     left:   Unit "Left";
     right:  Unit "Right";
+    beside: Unit "Beside";
 
     wire black 1 [top.gnd, bottom.gnd];
     wire red   1 [left.sig, right.sig];
+    wire blue  1 [bottom.sig, beside.sig];
 }
 
 // `top.gnd` faces `bottom`, which stands centred below it: the wire goes
@@ -39,5 +41,24 @@ view schematic "Side By Side" {
 
     include right at (12, 0) ports {
         east: sig;
+    }
+}
+
+// "Stacked" again, with a wire entering `bottom` on the east. It is routed
+// after the one round `bottom`, which is still to leave it the east.
+view schematic "Stacked Beside" {
+    grid: 20;
+
+    include top at (0, 0) ports {
+        south: gnd;
+    }
+
+    include bottom at (0, 8) ports {
+        east:  sig;
+        south: gnd;
+    }
+
+    include beside at (16, 8) ports {
+        west: sig;
     }
 }

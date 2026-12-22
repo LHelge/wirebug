@@ -9,16 +9,27 @@
 //!
 //! So when the nudged drawing leaves two nets on one line, one wire of the
 //! pair at a time is routed again, shunning the other, on a graph with a
-//! line more between every two ([`Ovg::refined`]). A new route is kept only
-//! if the whole drawing, nudged again, has less left on one line. A
-//! drawing with nothing to part is left as it was. What no reroute parts
-//! is reported ([`Routed::shared`]): there is no room for it.
+//! line more between every two ([`super::visibility::Ovg::refined`]). A
+//! route that parts the two but lands on a third wire has that one moved
+//! in turn. New routes are kept only if the whole drawing, nudged again,
+//! has less left on one line. A drawing with nothing to part is left as it
+//! was. What is not parted is reported ([`Routed::shared`]).
 
-use super::astar::collinear_overlap;
-use super::visibility::Ovg;
-use super::{EPS, RawRoute, Routed, Router, SCALE};
+use std::cell::Cell;
+
+use super::toll::Tolls;
+use super::{EPS, Graph, RawRoute, Routed, Router, SCALE};
 use crate::render::geometry::Point;
 use crate::render::schematic::layout::PlacedPort;
+
+/// How many times one view's mending may route a wire again. It bounds the
+/// time a view crowded past mending takes, on every edit in an editor; and
+/// it is a count, not a clock, so the drawing is the same on every machine.
+const MAX_REROUTES: usize = 200;
+/// How many trials that part a pair at the cost of a third wire are
+/// followed up, and how many of the pairs each newly put on one line.
+const MAX_NEARLY: usize = 4;
+const MAX_PUSHED: usize = 2;
 
 pub(super) struct Mend<'a> {
     router: &'a Router,
@@ -26,6 +37,8 @@ pub(super) struct Mend<'a> {
     /// The net of each of `pairs`.
     nets: &'a [usize],
     gap: f64,
+    /// How many wires were routed again so far, up to [`MAX_REROUTES`].
+    reroutes: Cell<usize>,
 }
 
 /// Where a set of nudged wires reads as joined and is not: the pairs of
@@ -52,20 +65,41 @@ struct Drawing {
     shared: Shared,
 }
 
-impl Drawing {
-    /// How little is left on one line, then how plain the wires
-    /// are: their bends and their length.
-    fn cost(&self) -> ((usize, i64, usize), usize, i64) {
-        let bends = self.wires.iter().map(Vec::len).sum();
-        let length: f64 = self
-            .wires
-            .iter()
-            .flat_map(|wire| wire.windows(2))
-            .map(|run| (run[0].x - run[1].x).abs() + (run[0].y - run[1].y).abs())
-            .sum();
-        let length = (length * SCALE).round() as i64;
-        (self.shared.cost(), bends, length)
+/// What the trials for one pair have come to.
+struct Found {
+    /// What the drawing they start from costs.
+    before: (usize, i64, usize),
+    /// The routes tried.
+    seen: Vec<Vec<Vec<usize>>>,
+    /// A drawing with the pair parted and less on one line in all.
+    parted: Option<Drawing>,
+    /// The one with the least on one line of those that do not part it.
+    less: Option<Drawing>,
+    /// Those that part it, but put a wire on another for it.
+    nearly: Vec<Drawing>,
+}
+
+impl Found {
+    fn new(before: (usize, i64, usize)) -> Self {
+        Self {
+            before,
+            seen: Vec::new(),
+            parted: None,
+            less: None,
+            nearly: Vec::new(),
+        }
     }
+}
+
+/// How plain a set of wires is: their corners and their length.
+fn plainness(wires: &[Vec<Point>]) -> (usize, i64) {
+    let corners = wires.iter().map(Vec::len).sum();
+    let length: f64 = wires
+        .iter()
+        .flat_map(|wire| wire.windows(2))
+        .map(|run| (run[0].x - run[1].x).abs() + (run[0].y - run[1].y).abs())
+        .sum();
+    (corners, (length * SCALE).round() as i64)
 }
 
 impl<'a> Mend<'a> {
@@ -80,6 +114,7 @@ impl<'a> Mend<'a> {
             pairs,
             nets,
             gap,
+            reroutes: Cell::new(0),
         }
     }
 
@@ -93,12 +128,36 @@ impl<'a> Mend<'a> {
             shared,
         };
         if !drawing.shared.pairs.is_empty()
-            && let Some((ovg, raws)) = self.refined(&drawing.raws)
+            && let Some((graph, raws)) = self.refined(&drawing.raws)
         {
             drawing.raws = raws;
-            // Every round leaves strictly less on one line, so this ends.
-            while let Some(better) = self.parted(&ovg, &drawing.raws, &drawing.shared) {
-                drawing = better;
+            // Every success leaves strictly less on one line. A pair that no
+            // trial parted waits until all others were tried, and gets
+            // another go only if one of them has moved out of its way since.
+            // Wires listed near each other, mostly neighbours, have the
+            // least room and go first, while the lines between them are
+            // free.
+            let nearest = |shared: &Shared, held: &[(usize, usize)]| {
+                let untried = shared.pairs.iter().filter(|pair| !held.contains(pair));
+                untried.min_by_key(|&(a, b)| b - a).copied()
+            };
+            let mut held: Vec<(usize, usize)> = Vec::new();
+            let mut moved = false;
+            while self.reroutes.get() < MAX_REROUTES {
+                let mut next = nearest(&drawing.shared, &held);
+                if next.is_none() && moved {
+                    held.clear();
+                    moved = false;
+                    next = nearest(&drawing.shared, &held);
+                }
+                let Some(pair) = next else { break };
+                match self.parted(&graph, &drawing, pair) {
+                    Some(better) => {
+                        drawing = better;
+                        moved = true;
+                    }
+                    None => held.push(pair),
+                }
             }
         }
         Routed {
@@ -108,8 +167,8 @@ impl<'a> Mend<'a> {
     }
 
     /// The router's graph refined, and `raws` as routes on it.
-    fn refined(&self, raws: &[RawRoute]) -> Option<(Ovg, Vec<RawRoute>)> {
-        let coarse = &self.router.ovg;
+    fn refined(&self, raws: &[RawRoute]) -> Option<(Graph, Vec<RawRoute>)> {
+        let coarse = &self.router.graph.ovg;
         let ovg = coarse.refined(&self.router.obstacles, self.router.clearance);
         let raws = raws
             .iter()
@@ -121,86 +180,168 @@ impl<'a> Mend<'a> {
                 })
             })
             .collect::<Option<_>>()?;
-        Some((ovg, raws))
+        let tolls = Tolls::new(&ovg, &self.router.soft_avoid, &self.router.pin_lanes);
+        Some((Graph { ovg, tolls }, raws))
     }
 
-    /// The best drawing, if any leaves less on one line than `shared`,
-    /// that rerouting one wire of a pair in it gives, or then the other
-    /// round it too, for the first pair that has one. Of those that leave
-    /// as little, the one with the fewest bends and then the shortest
-    /// wires; then the later wire moves.
-    fn parted(&self, ovg: &Ovg, raws: &[RawRoute], shared: &Shared) -> Option<Drawing> {
-        shared.pairs.iter().find_map(|&(a, b)| {
-            [(b, a), (a, b)]
-                .into_iter()
-                .flat_map(|(moved, partner)| self.trials(ovg, raws, moved, partner))
-                .map(|raws| self.drawn(ovg, raws))
-                .filter(|drawing| drawing.shared.cost() < shared.cost())
-                .min_by_key(Drawing::cost)
-        })
-    }
-
-    /// Ways to part the wires `moved` and `partner`: `moved` routed again
-    /// off either half of its partner, all of it, or every other net, and
-    /// each of those with the partner then routed again off `moved`; and
-    /// `moved` routed again off a partner that first left its own column
-    /// free, so there is room on both sides of it.
-    fn trials(
-        &self,
-        ovg: &Ovg,
-        raws: &[RawRoute],
-        moved: usize,
-        partner: usize,
-    ) -> Vec<Vec<RawRoute>> {
-        let wire = raws[partner].points(ovg);
-        let [head, tail] = halves(&wire);
-        let others = (0..raws.len())
-            .filter(|&i| self.nets[i] != self.nets[moved])
-            .map(|i| raws[i].points(ovg))
-            .collect();
-        let inner = vec![wire[1..wire.len() - 1].to_vec()];
-        let off = |raws: &[RawRoute], wire: usize, other: usize| {
-            self.rerouted(ovg, raws, wire, &[raws[other].points(ovg)])
-        };
-        let mut trials = Vec::new();
-        for shunned in [head, tail, vec![wire], others] {
-            if let Some(once) = self.rerouted(ovg, raws, moved, &shunned) {
-                let twice = off(&once, partner, moved);
-                trials.push(once);
-                trials.extend(twice);
+    /// A drawing that leaves less on one line than `drawing`, by rerouting
+    /// one wire of the pair, or, where that does not part it, then the other
+    /// round it too. The plainest routes are nudged first, and the first
+    /// that parts the pair is taken. Where all that part it put a wire on a
+    /// third one, that one is moved in turn, once.
+    fn parted(&self, graph: &Graph, drawing: &Drawing, pair: (usize, usize)) -> Option<Drawing> {
+        let mut found = Found::new(drawing.shared.cost());
+        let once = self.moved_once(graph, &drawing.raws, pair);
+        let single = once.iter().map(|(_, raws)| raws.clone()).collect();
+        self.weigh(graph, single, pair, &mut found);
+        if found.parted.is_none() {
+            let both = self.moved_both(graph, &drawing.raws, pair, &once);
+            self.weigh(graph, both, pair, &mut found);
+        }
+        for near in std::mem::take(&mut found.nearly) {
+            let pushed = near
+                .shared
+                .pairs
+                .iter()
+                .filter(|pushed| !drawing.shared.pairs.contains(pushed))
+                .take(MAX_PUSHED);
+            for &third in pushed {
+                if found.parted.is_some() {
+                    break;
+                }
+                let aside = self.moved_once(graph, &near.raws, third);
+                let aside = aside.into_iter().map(|(_, raws)| raws).collect();
+                self.weigh(graph, aside, pair, &mut found);
             }
         }
-        trials.extend(
-            self.rerouted(ovg, raws, partner, &inner)
-                .and_then(|aside| off(&aside, moved, partner)),
-        );
+        found.parted.or(found.less)
+    }
+
+    /// Nudge `trials`, plainest first, until one parts `pair` and leaves
+    /// less on one line than there was.
+    fn weigh(
+        &self,
+        graph: &Graph,
+        trials: Vec<Vec<RawRoute>>,
+        pair: (usize, usize),
+        found: &mut Found,
+    ) {
+        let mut ranked: Vec<((usize, i64), Vec<RawRoute>)> = Vec::new();
+        for raws in trials {
+            let nodes: Vec<Vec<usize>> = raws.iter().map(|raw| raw.nodes.clone()).collect();
+            if !found.seen.contains(&nodes) {
+                found.seen.push(nodes);
+                let wires: Vec<_> = raws.iter().map(|raw| raw.corners(&graph.ovg)).collect();
+                ranked.push((plainness(&wires), raws));
+            }
+        }
+        // Stable, so of two as plain the later wire is the one to move.
+        ranked.sort_by_key(|&(plainness, _)| plainness);
+        for (_, raws) in ranked {
+            let trial = self.drawn(graph, raws);
+            let parts = !trial.shared.pairs.contains(&pair);
+            if trial.shared.cost() < found.before {
+                if parts {
+                    found.parted = Some(trial);
+                    return;
+                }
+                let less = found.less.as_ref();
+                if less.is_none_or(|less| trial.shared.cost() < less.shared.cost()) {
+                    found.less = Some(trial);
+                }
+            } else if parts {
+                found.nearly.push(trial);
+                found.nearly.sort_by_key(|near| near.shared.cost());
+                found.nearly.truncate(MAX_NEARLY);
+            }
+        }
+    }
+
+    /// Ways to reroute one wire of the pair, each with the wire moved: the
+    /// later one first, off either half of its partner, all of it, or every
+    /// other net.
+    fn moved_once(
+        &self,
+        graph: &Graph,
+        raws: &[RawRoute],
+        (a, b): (usize, usize),
+    ) -> Vec<(usize, Vec<RawRoute>)> {
+        let mut trials = Vec::new();
+        for (moved, partner) in [(b, a), (a, b)] {
+            let wire = raws[partner].corners(&graph.ovg);
+            let [head, tail] = halves(&wire);
+            let others = (0..raws.len())
+                .filter(|&i| self.nets[i] != self.nets[moved])
+                .map(|i| raws[i].corners(&graph.ovg))
+                .collect();
+            trials.extend(
+                [head, tail, vec![wire], others]
+                    .iter()
+                    .filter_map(|shunned| self.rerouted(graph, raws, moved, shunned))
+                    .map(|raws| (moved, raws)),
+            );
+        }
         trials
+    }
+
+    /// Ways to reroute both wires of the pair: each of `once` with the
+    /// other wire then routed off the one moved; and either wire routed off
+    /// its partner once that has left its own column free, so there is room
+    /// on both sides of it.
+    fn moved_both(
+        &self,
+        graph: &Graph,
+        raws: &[RawRoute],
+        (a, b): (usize, usize),
+        once: &[(usize, Vec<RawRoute>)],
+    ) -> Vec<Vec<RawRoute>> {
+        let off = |raws: &[RawRoute], wire: usize, other: usize| {
+            self.rerouted(graph, raws, wire, &[raws[other].corners(&graph.ovg)])
+        };
+        let followed = once.iter().filter_map(|(moved, raws)| {
+            let partner = if *moved == a { b } else { a };
+            off(raws, partner, *moved)
+        });
+        let aside = [(b, a), (a, b)].into_iter().filter_map(|(moved, partner)| {
+            let wire = raws[partner].corners(&graph.ovg);
+            let inner = vec![wire[1..wire.len() - 1].to_vec()];
+            let aside = self.rerouted(graph, raws, partner, &inner)?;
+            off(&aside, moved, partner)
+        });
+        followed.chain(aside).collect()
     }
 
     /// `raws` with the wire `moved` routed again, off `shunned`.
     fn rerouted(
         &self,
-        ovg: &Ovg,
+        graph: &Graph,
         raws: &[RawRoute],
         moved: usize,
         shunned: &[Vec<Point>],
     ) -> Option<Vec<RawRoute>> {
-        let crossing: Vec<Vec<Point>> = raws
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| i != moved)
-            .map(|(_, raw)| raw.points(ovg))
-            .collect();
-        let (a, b) = self.pairs[moved];
-        let avoid = self.router.avoiding(&crossing, shunned);
+        if self.reroutes.get() >= MAX_REROUTES {
+            return None;
+        }
+        self.reroutes.set(self.reroutes.get() + 1);
+        let mut tolls = graph.tolls.clone();
+        for (i, raw) in raws.iter().enumerate() {
+            if self.nets[i] != self.nets[moved] {
+                tolls.cross(&graph.ovg, &raw.corners(&graph.ovg));
+            }
+        }
+        for wire in shunned {
+            tolls.shun(&graph.ovg, wire);
+        }
+        let search = self.router.search(&graph.ovg, &tolls, self.pairs[moved])?;
+        let nodes = search.run()?;
         let mut raws = raws.to_vec();
-        raws[moved] = self.router.route_one_avoiding(ovg, a, b, &avoid)?;
+        raws[moved].nodes = nodes;
         Some(raws)
     }
 
-    /// `raws`, routed on `ovg`, nudged apart.
-    fn drawn(&self, ovg: &Ovg, raws: Vec<RawRoute>) -> Drawing {
-        let wires = self.router.nudged(ovg, &raws, self.gap);
+    /// `raws`, routed on `graph`, nudged apart.
+    fn drawn(&self, graph: &Graph, raws: Vec<RawRoute>) -> Drawing {
+        let wires = self.router.nudged(&graph.ovg, &raws, self.gap);
         let shared = self.shared(&wires);
         Drawing {
             raws,
@@ -246,10 +387,9 @@ impl<'a> Mend<'a> {
 /// end or the other, which is no fault if it leaves again halfway: nudging
 /// parts the two there.
 fn halves(wire: &[Point]) -> [Vec<Vec<Point>>; 2] {
-    let wire = super::collapse_collinear(wire.to_vec());
     let n = wire.len();
     if n < 4 {
-        return [vec![wire.clone()], vec![wire]];
+        return [vec![wire.to_vec()], vec![wire.to_vec()]];
     }
     let inner = &wire[1..n - 1];
     let run = |a: Point, b: Point| (a.x - b.x).abs() + (a.y - b.y).abs();
@@ -286,6 +426,33 @@ fn turns_on(wire: &[Point], other: &[Point]) -> usize {
         .count()
 }
 
+/// Whether two runs lie on one line and share a stretch of it.
+pub(super) fn collinear_overlap(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let ab_horizontal = (a.y - b.y).abs() < EPS;
+    let cd_horizontal = (c.y - d.y).abs() < EPS;
+    if ab_horizontal != cd_horizontal {
+        return false;
+    }
+
+    if ab_horizontal {
+        if (a.y - c.y).abs() >= EPS {
+            return false;
+        }
+        intervals_overlap(a.x, b.x, c.x, d.x)
+    } else {
+        if (a.x - c.x).abs() >= EPS {
+            return false;
+        }
+        intervals_overlap(a.y, b.y, c.y, d.y)
+    }
+}
+
+fn intervals_overlap(a0: f64, a1: f64, b0: f64, b1: f64) -> bool {
+    let (a_lo, a_hi) = (a0.min(a1), a0.max(a1));
+    let (b_lo, b_hi) = (b0.min(b1), b0.max(b1));
+    a_hi.min(b_hi) - a_lo.max(b_lo) > EPS
+}
+
 /// How far two runs on one line overlap.
 fn overlap_length(a: &[Point], b: &[Point]) -> f64 {
     let along = |p: Point| p.x + p.y;
@@ -303,6 +470,7 @@ mod tests {
     use crate::dsl::ir::PortName;
     use crate::render::geometry::Side;
     use crate::render::schematic::route::geometry::Rect;
+    use crate::render::schematic::route::visibility::Ovg;
 
     const STEP: f64 = 15.0;
 
@@ -319,31 +487,41 @@ mod tests {
         }
     }
 
-    /// Two wires between a box ending at x = 0 and one starting `gap`
-    /// steps right of it, swapping two rows a port pitch apart, as wires of
-    /// `nets`.
-    fn swapped(gap: f64, nets: [usize; 2]) -> Routed {
+    /// Wires between a box ending at x = 0 and one starting `gap` steps
+    /// right of it, in reverse order on rows a port pitch apart.
+    fn reversed(gap: f64, wires: u8) -> (Router, Vec<(PlacedPort, PlacedPort)>) {
         let far = gap * STEP;
-        let ports = [
-            (port(Side::East, 0.0, 0.0), port(Side::West, far, 30.0)),
-            (port(Side::East, 0.0, 30.0), port(Side::West, far, 0.0)),
-        ];
+        let row = |i: u8| 2.0 * STEP * f64::from(i);
+        let ports: Vec<_> = (0..wires)
+            .map(|i| {
+                (
+                    port(Side::East, 0.0, row(i)),
+                    port(Side::West, far, row(wires - 1 - i)),
+                )
+            })
+            .collect();
+        let height = row(wires - 1) + 6.0 * STEP;
         let obstacles = vec![
-            Rect::new(-100.0, -45.0, 100.0 + STEP, 120.0),
-            Rect::new(far - STEP, -45.0, 100.0 + STEP, 120.0),
+            Rect::new(-100.0, -3.0 * STEP, 100.0 + STEP, height),
+            Rect::new(far - STEP, -3.0 * STEP, 100.0 + STEP, height),
         ];
         let extra: Vec<Point> = ports
             .iter()
             .flat_map(|(a, b)| [a.stub(STEP), b.stub(STEP)])
             .collect();
-        let router = Router {
-            ovg: Ovg::build(&obstacles, &extra),
-            obstacles,
-            owners: vec![0, 1],
-            soft_avoid: Vec::new(),
-            pin_lanes: Vec::new(),
-            clearance: STEP,
-        };
+        let router = Router::new(
+            Ovg::build(&obstacles, &extra),
+            (vec![0, 1], obstacles),
+            Vec::new(),
+            Vec::new(),
+            STEP,
+        );
+        (router, ports)
+    }
+
+    /// Two such wires, of `nets`, routed.
+    fn swapped(gap: f64, nets: [usize; 2]) -> Routed {
+        let (router, ports) = reversed(gap, 2);
         let pairs: Vec<_> = ports.iter().map(|(a, b)| (a, b)).collect();
         router.route_all(&pairs, &nets, 2.0 * STEP).expect("routes")
     }
@@ -368,6 +546,45 @@ mod tests {
             assert!(routed.shared.is_empty(), "{gap}: {:?}", routed.shared);
             assert!(!joined(&routed.wires), "{gap}: {:?}", routed.wires);
         }
+    }
+
+    /// Parting one pair of a whole row in reverse order puts a wire on a
+    /// third one, which has to move aside in turn.
+    #[test]
+    fn a_row_of_wires_in_reverse_order_is_parted_where_there_is_room() {
+        for (wires, gap) in [(4, 10.0), (6, 16.0), (8, 20.0)] {
+            let (router, ports) = reversed(gap, wires);
+            let pairs: Vec<_> = ports.iter().map(|(a, b)| (a, b)).collect();
+            let nets: Vec<usize> = (0..pairs.len()).collect();
+            let routed = router.route_all(&pairs, &nets, 2.0 * STEP).expect("routes");
+            assert!(routed.shared.is_empty(), "{wires}: {:?}", routed.shared);
+        }
+    }
+
+    #[test]
+    fn a_gap_crowded_past_mending_is_given_up_after_a_fixed_number_of_reroutes() {
+        let (router, ports) = reversed(4.0, 16);
+        let pairs: Vec<_> = ports.iter().map(|(a, b)| (a, b)).collect();
+        let nets: Vec<usize> = (0..pairs.len()).collect();
+        let raws: Vec<RawRoute> = pairs
+            .iter()
+            .map(|&ends| {
+                let Graph { ovg, tolls } = &router.graph;
+                let search = router.search(ovg, tolls, ends).expect("stubs");
+                RawRoute {
+                    a: ends.0.pos,
+                    b: ends.1.pos,
+                    nodes: search.run().expect("a route"),
+                }
+            })
+            .collect();
+        let gap = 2.0 * STEP;
+        let wires = router.nudged(&router.graph.ovg, &raws, gap);
+        let mend = Mend::new(&router, &pairs, &nets, gap);
+        let before = mend.shared(&wires).pairs.len();
+        let left = mend.run(raws, wires).shared.len();
+        assert_eq!(mend.reroutes.get(), MAX_REROUTES);
+        assert!(0 < left && left < before, "{left} of {before}");
     }
 
     #[test]

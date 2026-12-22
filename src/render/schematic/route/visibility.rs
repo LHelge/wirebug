@@ -11,6 +11,8 @@
 //! interior is exactly one between two adjacent columns/rows, so gating
 //! adjacent edges on [`Rect::blocks_segment`] is enough to forbid it.
 
+use std::ops::Range;
+
 use super::geometry::{Dir, Rect};
 use crate::render::geometry::Point;
 
@@ -128,24 +130,100 @@ impl Ovg {
         let mut nodes = vec![at];
         for &corner in &corners[1..] {
             let to = self.node_at(corner)?;
-            let from = self.position(at);
-            let dir = if (corner.x - from.x).abs() < EPS {
-                if corner.y > from.y {
-                    Dir::South
-                } else {
-                    Dir::North
-                }
-            } else if corner.x > from.x {
-                Dir::East
-            } else {
-                Dir::West
-            };
+            let dir = Dir::between(self.position(at), corner);
             while at != to {
-                at = self.adj[at].iter().find(|&&(_, d)| d == dir)?.0;
+                at = self.step(at, dir)?;
                 nodes.push(at);
             }
         }
         Some(nodes)
+    }
+
+    /// The nodes strictly inside the run from `a` to `b`, both on grid
+    /// lines or between two.
+    pub(super) fn nodes_between(&self, a: Point, b: Point) -> impl Iterator<Item = usize> + '_ {
+        let inside = |lines: &[f64], from: f64, to: f64| {
+            let (low, high) = (from.min(to), from.max(to));
+            lines.partition_point(|&v| v < low + EPS)..lines.partition_point(|&v| v < high - EPS)
+        };
+        let on = |lines: &[f64], v: f64| {
+            lines.partition_point(|&l| l < v - EPS)..lines.partition_point(|&l| l < v + EPS)
+        };
+        let (columns, rows) = if Dir::between(a, b).is_level() {
+            (inside(&self.xs, a.x, b.x), on(&self.ys, a.y))
+        } else {
+            (on(&self.xs, a.x), inside(&self.ys, a.y, b.y))
+        };
+        self.block(columns, rows)
+    }
+
+    /// The steps, each one way as `(from, to, direction)`, that any part of
+    /// the run from `a` to `b` lies along.
+    pub(super) fn steps_along(
+        &self,
+        a: Point,
+        b: Point,
+    ) -> impl Iterator<Item = (usize, usize, Dir)> + '_ {
+        // Every such step starts on the run or at the last line before it.
+        let from = |lines: &[f64], from: f64, to: f64| {
+            let (low, high) = (from.min(to), from.max(to));
+            let first = lines.partition_point(|&v| v < low + EPS).saturating_sub(1);
+            first..lines.partition_point(|&v| v < high - EPS)
+        };
+        let on = |lines: &[f64], v: f64| {
+            lines.partition_point(|&l| l < v - EPS)..lines.partition_point(|&l| l < v + EPS)
+        };
+        let level = Dir::between(a, b).is_level();
+        let (columns, rows, dir) = if level {
+            (from(&self.xs, a.x, b.x), on(&self.ys, a.y), Dir::East)
+        } else {
+            (on(&self.xs, a.x), from(&self.ys, a.y, b.y), Dir::South)
+        };
+        let (low, high) = if level {
+            (a.x.min(b.x), a.x.max(b.x))
+        } else {
+            (a.y.min(b.y), a.y.max(b.y))
+        };
+        let along = move |p: Point| if level { p.x } else { p.y };
+        self.block(columns, rows).filter_map(move |node| {
+            let to = self.step(node, dir)?;
+            let (start, end) = (along(self.nodes[node]), along(self.nodes[to]));
+            (end.min(high) - start.max(low) > EPS).then_some((node, to, dir))
+        })
+    }
+
+    /// The steps, each one way, that run through the inside of `area`.
+    pub(super) fn steps_through<'a>(
+        &'a self,
+        area: &'a Rect,
+    ) -> impl Iterator<Item = (usize, usize, Dir)> + 'a {
+        let near = |lines: &[f64], from: f64, to: f64| {
+            let first = lines.partition_point(|&v| v < from).saturating_sub(1);
+            first..lines.partition_point(|&v| v < to)
+        };
+        let columns = near(&self.xs, area.x, area.x + area.w);
+        let rows = near(&self.ys, area.y, area.y + area.h);
+        self.block(columns, rows).flat_map(move |node| {
+            [Dir::East, Dir::South].into_iter().filter_map(move |dir| {
+                let to = self.step(node, dir)?;
+                area.blocks_segment(self.nodes[node], self.nodes[to])
+                    .then_some((node, to, dir))
+            })
+        })
+    }
+
+    /// The nodes on the given columns and rows.
+    fn block(&self, columns: Range<usize>, rows: Range<usize>) -> impl Iterator<Item = usize> + '_ {
+        columns.flat_map(move |i| {
+            rows.clone()
+                .filter_map(move |j| self.cells[i * self.ys.len() + j])
+        })
+    }
+
+    /// The node one step from `node` in direction `dir`.
+    fn step(&self, node: usize, dir: Dir) -> Option<usize> {
+        let to = self.adj[node].iter().find(|&&(_, d)| d == dir)?;
+        Some(to.0)
     }
 
     pub(super) fn position(&self, id: usize) -> Point {
