@@ -73,7 +73,10 @@ the length there, for the whole conductor. A wire inside that declares
 something else is not an error, but the wire list shows the difference.
 
 The two are joined only when one wire ends on the port on each side, and the
-inner one is not in a cable. A port in a `connector` ends the conductor on
+inner one is not in a cable. A wire straight through a component, from one
+such port to another, joins the wires on both sides when they are alike,
+unless the component has a `part`: a fuse holder has a wire cut to each
+side of it. A port in a `connector` ends the conductor on
 its pin instead.
 
 ### Wire properties

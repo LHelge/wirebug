@@ -175,3 +175,23 @@ fn the_bill_of_materials_counts_each_conductor_once_and_flags_what_to_look_at() 
         ]
     );
 }
+
+#[test]
+fn a_cable_counts_its_conductors_a_different_wire_carries_on() {
+    let design = checked_design();
+    let bom = Bom::from(&design);
+    let cables: Vec<_> = bom
+        .lines()
+        .iter()
+        .filter_map(|line| match line {
+            Line::Cable(cable) => Some((
+                cable.cables.len(),
+                cable.conductors.len(),
+                cable.differing(),
+            )),
+            _ => None,
+        })
+        .collect();
+    // CAN L goes on as 0.35 mm² inside the node box, CAN H as it was.
+    assert_eq!(cables, [(1, 2, 1)]);
+}

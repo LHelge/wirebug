@@ -3,7 +3,8 @@
 // exports. The lamp is two components down, placed twice; the fan's wire is
 // declared thinner outside its fuse box than inside; the interlock goes
 // straight through the bulkhead, between two wires with a length each; the
-// CAN cable's conductors go on as loose wires inside the node box; and the
+// CAN cable's conductors go on as loose wires inside the node box, one of
+// them thinner than the cable's; and the
 // ground wires of the node box meet the vehicle's splice at a splice of
 // their own. The fuse box's `accessory` port takes two of the vehicle's
 // wires, so none of them continues the fuse box's, and nothing is wired to

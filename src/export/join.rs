@@ -6,7 +6,7 @@
 use indexmap::IndexMap;
 
 use super::wires::{Conductor, Contact, Declaration, End, PortEnd, RowLength};
-use crate::dsl::ir::{InstancePath, PortName, Wire};
+use crate::dsl::ir::{Instance, InstancePath, PortName, Wire};
 
 /// Every declared wire segment of a design, linked end to end where a
 /// boundary wire continues another.
@@ -20,8 +20,10 @@ use crate::dsl::ir::{InstancePath, PortName, Wire};
 ///
 /// A wire straight through a component, from one such port to another,
 /// would link two wires the enclosing components each declare in their own
-/// right. It does so only when they are alike ([`Joints::alike`]); else it
-/// is linked to neither, since it could continue either.
+/// right. It does so only when they are alike ([`Joints::alike`]) and the
+/// component is not a part: a wire is cut at a part (a fuse holder), and
+/// ends on it at either side. Else it is linked to neither, since it could
+/// continue either.
 pub(super) struct Joints<'d> {
     /// In source order: an instance's before those of the instances in it.
     segments: Vec<Declaration<'d>>,
@@ -129,7 +131,7 @@ impl<'d> Joints<'d> {
                 joints.link(*inside, *outside, port);
             }
         }
-        joints.part_unlike_runs();
+        joints.part_separate_runs();
         joints.part_loops();
         joints
     }
@@ -171,31 +173,45 @@ impl<'d> Joints<'d> {
     }
 
     /// Part each wire that goes straight through its component from the
-    /// runs at its two ends, unless those are alike.
-    fn part_unlike_runs(&mut self) {
-        let unlike: Vec<usize> = (0..self.segments.len())
+    /// runs at its two ends, unless those are alike and the conductor would
+    /// go straight through no component with a part number.
+    fn part_separate_runs(&mut self) {
+        let separate: Vec<usize> = (0..self.segments.len())
             .filter(|&segment| {
-                let runs = [0, 1].map(|end| self.run_from(Site { segment, end }));
-                matches!(runs, [Some(a), Some(b)] if !self.alike(a, b))
+                let sides = [0, 1].map(|end| self.outwards(Site { segment, end }));
+                let [Some((a, left)), Some((b, right))] = sides else {
+                    return false;
+                };
+                // A component whose boundary is passed on both sides is
+                // passed straight through: the wire's own, and one around it
+                // that carries both its ends on.
+                let through_a_part = left.iter().any(|component| {
+                    component.part.number.is_some()
+                        && right.iter().any(|other| other.path == component.path)
+                });
+                through_a_part || !self.alike(a, b)
             })
             .collect();
-        for segment in unlike {
+        for segment in separate {
             self.part(segment);
         }
     }
 
-    /// The run that `site`, joined from inside its component, continues:
-    /// followed outwards, so into one enclosing component after another.
-    /// `None` when `site` is not joined from inside.
-    fn run_from(&self, site: Site) -> Option<usize> {
+    /// The run that `site`, joined from inside its component, continues,
+    /// and the components whose boundaries lie between: followed outwards,
+    /// into one enclosing component after another. `None` when `site` is
+    /// not joined from inside.
+    fn outwards(&self, site: Site) -> Option<(usize, Vec<&'d Instance>)> {
         let mut link = self.at(site).filter(|link| link.side == Side::Inside)?;
+        let mut passed = vec![link.port.instance];
         while let Some(next) = self
             .at(link.to.across())
             .filter(|next| next.side == Side::Inside)
         {
             link = next;
+            passed.push(link.port.instance);
         }
-        Some(link.to.segment)
+        Some((link.to.segment, passed))
     }
 
     /// Whether two runs can be one piece of wire: both loose, two-ended
@@ -517,6 +533,69 @@ component Pass {
              wire red 1 [a.a, pass.p]; wire red 1 [pass.q, a.b, a.s]; }\n",
         );
         assert_eq!(rows(&rail).len(), 4);
+    }
+
+    #[test]
+    fn a_wire_straight_through_a_part_is_joined_to_neither_side() {
+        let fuse = |part: &str| {
+            design_with(
+                &format!(
+                    "component Fuse {{ {part} pub port in \"IN\"; pub port out \"OUT\";\n\
+                     wire red 1 [in, out]; }}"
+                ),
+                "component Car { a: Dev; b: Dev; fuse: Fuse;\n\
+                 wire red 1 [a.a, fuse.in] { length: 1m; }\n\
+                 wire red 1 [fuse.out, b.a] { length: 2m; } }\n",
+            )
+        };
+        // The builder cuts a wire to each side of the fuse.
+        assert_eq!(
+            rows(&fuse("part: \"F-10\";")),
+            [
+                "Car: Car.a.a -> Car.fuse.in 1m",
+                "Car: Car.fuse.out -> Car.b.a 2m",
+                "Car.fuse: Car.fuse.in -> Car.fuse.out",
+            ]
+        );
+        // Without a part number, other part data or none, it is a way through.
+        for unnumbered in ["", "description: \"Grommet\";"] {
+            assert_eq!(
+                rows(&fuse(unnumbered)),
+                ["Car: Car.a.a -> Car.b.a via Car.fuse.in via Car.fuse.out 3m"],
+                "{unnumbered}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_around_the_wire_straight_through_ends_the_conductor_too() {
+        let design = design_with(
+            "component Unit { part: \"U-1\"; pub port in \"IN\"; pub port out \"OUT\"; pass: Pass;\n\
+             wire red 1 [in, pass.p]; wire red 1 [pass.q, out]; }",
+            "component Car { a: Dev; b: Dev; unit: Unit;\n\
+             wire red 1 [a.a, unit.in]; wire red 1 [unit.out, b.a]; }\n",
+        );
+        assert_eq!(
+            rows(&design),
+            [
+                "Car: Car.a.a -> Car.unit.pass.p via Car.unit.in",
+                "Car: Car.unit.pass.q -> Car.b.a via Car.unit.out",
+                "Car.unit.pass: Car.unit.pass.p -> Car.unit.pass.q",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wire_that_ends_inside_a_part_is_joined_into_it() {
+        // Not straight through: the conductor goes in and ends on a pin.
+        let design = design_with(
+            "component Unit { part: \"U-1\"; pub port in \"IN\"; dev: Dev; wire red 1 [in, dev.a]; }",
+            "component Car { a: Dev; unit: Unit; wire red 1 [a.a, unit.in]; }\n",
+        );
+        assert_eq!(
+            rows(&design),
+            ["Car: Car.a.a -> Car.unit.dev.a via Car.unit.in"]
+        );
     }
 
     #[test]

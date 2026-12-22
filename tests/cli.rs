@@ -2569,6 +2569,14 @@ fn export_wires_says_what_a_joined_conductor_is_declared_as() {
         ])
     );
 
+    // The cable whose conductor a thinner loose wire carries on says so.
+    let (ok, stdout, stderr) = export(&["bom", BOUNDARY_ROOT]);
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("cable,true,,2x0.5 TP,,,,,,,,1,4,0,,Vehicle.can,1\n"),
+        "{stdout}"
+    );
+
     // The crimp sheet carries the same warning on both ends.
     let (ok, stdout, stderr) = export(&["connectors", BOUNDARY_ROOT]);
     assert!(ok, "{stderr}");
@@ -2605,7 +2613,7 @@ fn export_bom_prints_a_row_per_thing_to_buy_with_its_quantity() {
         "housing,false,,,,Spare,,,,,,2,,,,Vehicle.ic_spare.male;Vehicle.ic_spare.female",
         // Two cables of one type: the one with a length in the total, the
         // other counted as unmeasured.
-        "cable,true,,2x0.5 TP,,,,,,,,2,3,1,,Vehicle.can1;Vehicle.can2",
+        "cable,true,,2x0.5 TP,,,,,,,,2,3,1,,Vehicle.can1;Vehicle.can2,0",
         // The pod's own wire continues the vehicle's: one conductor.
         "wire,false,,,,,,,red,RD,1,8,6.5,1,0,,0",
         "component,false,,Switch,,,,,,,,1,,,,Vehicle.sw",

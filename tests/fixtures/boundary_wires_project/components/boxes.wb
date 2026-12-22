@@ -52,10 +52,10 @@ component NodeBox {
     lamp: Lamp "Status lamp";
     splice sp_box "Box ground";
 
-    wire red        1   [pwr,   ecu.pwr];
-    wire white/blue 0.5 [can_h, ecu.can_h];
-    wire white      0.5 [can_l, ecu.can_l];
-    wire violet     0.5 [hvil,  ecu.hvil_out];
+    wire red        1    [pwr,   ecu.pwr];
+    wire white/blue 0.5  [can_h, ecu.can_h];
+    wire white      0.35 [can_l, ecu.can_l];
+    wire violet     0.5  [hvil,  ecu.hvil_out];
 
     wire black 1 [gnd,    sp_box];
     wire black 1 [sp_box, ecu.gnd];
