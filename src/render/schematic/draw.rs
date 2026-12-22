@@ -359,18 +359,26 @@ pub(super) struct CodeAnchor {
 }
 
 /// The italic 9px `wire-code` font, and the code's half height across,
-/// with the halo.
+/// with the halo: of any text, and of an IEC 60757 code, which has only
+/// capitals and so no descender.
 const CODE_FONT: Font = Font::italic(9.0);
 pub(super) const CODE_HALF_HEIGHT: f64 = 6.0;
+pub(super) const CAPITALS_HALF_HEIGHT: f64 = 5.0;
 
 impl CodeAnchor {
     /// The area the code of a wire of `color` covers, halo included.
     pub(super) fn extent(&self, color: &WireColor) -> Bounds {
-        let half_length = CODE_FONT.width(&color.code()) / 2.0;
-        let (half_x, half_y) = if self.vertical {
-            (CODE_HALF_HEIGHT, half_length)
+        let code = color.code();
+        let half_length = CODE_FONT.width(&code) / 2.0;
+        let half_height = if code.chars().all(|c| c.is_ascii_uppercase() || c == '/') {
+            CAPITALS_HALF_HEIGHT
         } else {
-            (half_length, CODE_HALF_HEIGHT)
+            CODE_HALF_HEIGHT
+        };
+        let (half_x, half_y) = if self.vertical {
+            (half_height, half_length)
+        } else {
+            (half_length, half_height)
         };
         Bounds {
             origin: Point::new(self.at.x - half_x, self.at.y - half_y),
@@ -789,5 +797,28 @@ mod tests {
         let b = vec![p(0.0, 10.0), p(100.0, 10.0)];
         let crossings = wire_crossings(&[a, b]);
         assert!(crossings[0].is_empty());
+    }
+
+    #[test]
+    fn a_code_fits_the_lane_between_the_texts_either_side_of_a_short_wire() {
+        // The two turned texts of a short wire at the default grid's pitch,
+        // their centre lines 10 off it.
+        let wire = vec![p(0.0, 0.0), p(0.0, 60.0)];
+        let beside = [area(-15.0, 0.0, -5.0, 60.0), area(5.0, 0.0, 15.0, 60.0)];
+        for color in ["red", "white/blue"] {
+            let color = WireColor::from(color);
+            let anchors = code_anchors(std::slice::from_ref(&wire), &[&color], &beside, &[]);
+            let code = anchors[0].as_ref().expect("a code");
+            assert_eq!(code.at, p(0.0, 30.0));
+            assert!(
+                beside
+                    .iter()
+                    .all(|text| !code.extent(&color).overlaps(text))
+            );
+        }
+        // A name written out may reach below its baseline.
+        let named = WireColor::from("oxblood grey");
+        let anchor = wire_code_anchor(&wire, &[]).expect("anchor");
+        assert_eq!(anchor.extent(&named).width, 2.0 * CODE_HALF_HEIGHT);
     }
 }

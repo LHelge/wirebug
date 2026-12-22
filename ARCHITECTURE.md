@@ -587,9 +587,13 @@ adds no inference (`src/render/schematic/layout.rs`):
   whole units) where the whole code sits on one run, off every annotation,
   title and text box, and as clear of crossings and other codes as before
   (`draw::code_anchors`). A code already clear of every annotation keeps
-  its place; one with no clear place on its wire keeps its place too, as
-  on a short wire between two ports whose turned texts run beside it over
-  its whole length. Each segment is stroked in its color the way the harness
+  its place. So does one on a short wire between two ports whose turned
+  texts run beside it over its whole length: from the default grid up,
+  those stand off far enough that the code has a lane between them (Pin
+  annotations, below). A code is 5 units either side of its wire, halo
+  included, 6 for a name passed through verbatim, whose letters may
+  descend. On a finer grid that lane does not fit, and a code with no
+  clear place on its wire stays where it is. Each segment is stroked in its color the way the harness
   strokes a strand (see Wire strokes below): a `wire-casing` polyline, the
   `wire` core in the base color, and a `wire-tracer` for a two-tone wire —
   so a splice rail shows which conductor brings each port in. Wires are
@@ -774,11 +778,12 @@ lane). So even where the drawn wire covers
 the stub, the reader sees a second wire branch off that port toward the
 text. The lane is centred 8.5 units off the line (clear of the drawn
 wire's casing and the text's halo) or, where that meets the wire's code,
-12 (clear of the code too); a lane is offered only where its centre line
-lies strictly nearer the port's own line than the line of any other port
-on that side of the box (`PlacedComponent::nearest_line_is_own`, from the
-real port positions). So at the default grid both lanes may be used, at a
-grid of 10 only the nearer one, and at the finest grid none: there a
+10 (clear of an IEC code too, and of a neighbour's pin annotation at the
+default grid) or 12 (clear of any code); a lane is offered only where its
+centre line lies strictly nearer the port's own line than the line of any
+other port on that side of the box (`PlacedComponent::nearest_line_is_own`,
+from the real port positions). So at the default grid every lane may be
+used, at a grid of 10 only the nearest one, and at the finest grid none: there a
 reference whose line a drawn wire runs on along keeps only what fits on
 its line.
 

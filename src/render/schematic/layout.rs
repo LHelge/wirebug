@@ -182,7 +182,13 @@ impl PlacedComponent {
     /// Move each north-side pin annotation that would meet the title out
     /// along its stub, past the title.
     fn clear_pins_of_title(&mut self) {
-        let title = self.title_extent();
+        // The flat estimate falls short of a short title of wide letters.
+        let (flat, measured) = (self.title_extent(), self.title_bound());
+        let title = if flat.width > measured.width {
+            flat
+        } else {
+            measured
+        };
         for port in self.ports.iter_mut().filter(|p| p.side == Side::North) {
             if let Some(pin) = &mut port.pin {
                 pin.clear_title(port.pos, &title);
@@ -722,7 +728,7 @@ impl Placement {
                         port: (*port_name).clone(),
                         side,
                         pos,
-                        pin: pin.map(|text| PinAnnotation::new(text, orientation)),
+                        pin: pin.map(|text| PinAnnotation::new(text, orientation, spacing)),
                         label: port.label.clone(),
                         inverted: false,
                         off_view: None,
@@ -911,6 +917,7 @@ impl Placement {
         let origin = Point::new(left, top);
         let (width, height) = (right - left, bottom - top);
 
+        let pitch = grid.pitch();
         let mut ports = Vec::new();
         let mut port_index = HashMap::new();
         for ep in &view.enclosure {
@@ -930,7 +937,7 @@ impl Placement {
                 side: ep.side,
                 pos,
                 pin: PinAnnotation::text(subject, port)
-                    .map(|text| PinAnnotation::new(text, PinOrientation::Horizontal)),
+                    .map(|text| PinAnnotation::new(text, PinOrientation::Horizontal, pitch)),
                 label: port.label.clone(),
                 inverted: true,
                 off_view: None,
@@ -965,7 +972,7 @@ impl Placement {
             );
             for placed in ports.iter_mut().filter(|p| p.side == side) {
                 if let Some(pin) = &mut placed.pin {
-                    pin.orientation = orientation;
+                    *pin = PinAnnotation::new(pin.text.clone(), orientation, spacing);
                 }
             }
         }
@@ -2127,7 +2134,7 @@ component sys {
                 let at = pin.placement(Side::North, port.pos);
                 assert_eq!((at.anchor, at.rotate), ("end", 90.0), "{}", port.port);
                 assert_eq!(at.y, extent.origin.y + extent.height, "{}", port.port);
-                let unmoved = PinAnnotation::new(pin.text.clone(), pin.orientation)
+                let unmoved = PinAnnotation::new(pin.text.clone(), pin.orientation, 30.0)
                     .extent(Side::North, port.pos);
                 extent != unmoved
             })
