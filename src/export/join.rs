@@ -6,7 +6,7 @@
 use indexmap::IndexMap;
 
 use super::wires::{Conductor, Contact, Declaration, End, PortEnd, RowLength};
-use crate::dsl::ir::{Instance, InstancePath, PortName, Wire};
+use crate::dsl::ir::{InstancePath, PortName, Wire};
 
 /// Every declared wire segment of a design, linked end to end where a
 /// boundary wire continues another.
@@ -21,8 +21,9 @@ use crate::dsl::ir::{Instance, InstancePath, PortName, Wire};
 /// A wire straight through a component, from one such port to another,
 /// would link two wires the enclosing components each declare in their own
 /// right. It does so only when they are alike ([`Joints::alike`]) and the
-/// component is not a part: a wire is cut at a part (a fuse holder), and
-/// ends on it at either side. Else it is linked to neither, since it could
+/// conductor would not go straight through a part there, that component or
+/// one around it: a wire is cut at a part (a fuse holder), and ends on it
+/// at either side. Else it is linked to neither, since it could
 /// continue either.
 pub(super) struct Joints<'d> {
     /// In source order: an instance's before those of the instances in it.
@@ -64,6 +65,13 @@ struct Link<'d> {
     to: Site,
     port: PortEnd<'d>,
     side: Side,
+}
+
+/// Segments linked end to end, each as the end it is entered by.
+struct Route {
+    sites: Vec<Site>,
+    /// Whether the last is linked to the first: a loop.
+    closed: bool,
 }
 
 /// What ends on one connectorless port.
@@ -173,45 +181,72 @@ impl<'d> Joints<'d> {
     }
 
     /// Part each wire that goes straight through its component from the
-    /// runs at its two ends, unless those are alike and the conductor would
-    /// go straight through no component with a part number.
+    /// runs at its two ends, unless those are alike and the conductor goes
+    /// straight through no component with a part number there.
     fn part_separate_runs(&mut self) {
-        let separate: Vec<usize> = (0..self.segments.len())
-            .filter(|&segment| {
-                let sides = [0, 1].map(|end| self.outwards(Site { segment, end }));
-                let [Some((a, left)), Some((b, right))] = sides else {
-                    return false;
-                };
-                // A component whose boundary is passed on both sides is
-                // passed straight through: the wire's own, and one around it
-                // that carries both its ends on.
-                let through_a_part = left.iter().any(|component| {
-                    component.part.number.is_some()
-                        && right.iter().any(|other| other.path == component.path)
-                });
-                through_a_part || !self.alike(a, b)
-            })
-            .collect();
+        let unlike = (0..self.segments.len()).filter(|&segment| {
+            let runs = [0, 1].map(|end| self.run_from(Site { segment, end }));
+            matches!(runs, [Some(a), Some(b)] if !self.alike(a, b))
+        });
+        let in_parts = self.routes().into_iter().flat_map(|r| self.in_parts(&r));
+        // Both are judged on the links as they are before any is undone.
+        let separate: Vec<usize> = unlike.chain(in_parts).collect();
         for segment in separate {
             self.part(segment);
         }
     }
 
-    /// The run that `site`, joined from inside its component, continues,
-    /// and the components whose boundaries lie between: followed outwards,
-    /// into one enclosing component after another. `None` when `site` is
-    /// not joined from inside.
-    fn outwards(&self, site: Site) -> Option<(usize, Vec<&'d Instance>)> {
+    /// The run that `site`, joined from inside its component, continues:
+    /// followed outwards, so into one enclosing component after another.
+    /// `None` when `site` is not joined from inside.
+    fn run_from(&self, site: Site) -> Option<usize> {
         let mut link = self.at(site).filter(|link| link.side == Side::Inside)?;
-        let mut passed = vec![link.port.instance];
         while let Some(next) = self
             .at(link.to.across())
             .filter(|next| next.side == Side::Inside)
         {
             link = next;
-            passed.push(link.port.instance);
         }
-        Some((link.to.segment, passed))
+        Some(link.to.segment)
+    }
+
+    /// The segments of `route` that go straight through a component while
+    /// the route goes straight through a numbered one: it enters that one
+    /// and later leaves it, by one such segment or by several in series. A
+    /// route that only leaves a part, only enters it, or leaves it and comes
+    /// back in ends inside it instead.
+    fn in_parts(&self, route: &Route) -> Vec<usize> {
+        // A loop is entered anywhere, so twice round has each component's
+        // entry before its exit.
+        let sites = route.sites.repeat(if route.closed { 2 } else { 1 });
+        let mut found = Vec::new();
+        // The place of the first segment inside each component entered and
+        // not left: components nest, so the last entered is left first.
+        let mut entered = Vec::new();
+        for (i, site) in sites.iter().enumerate() {
+            let Some(link) = self.at(site.across()) else {
+                continue;
+            };
+            match link.side {
+                Side::Outside => entered.push(i + 1),
+                Side::Inside => {
+                    if let Some(first) = entered.pop()
+                        && link.port.instance.part.number.is_some()
+                    {
+                        let inside = sites[first..=i].iter().map(|site| site.segment);
+                        found.extend(inside.filter(|&segment| self.goes_straight_through(segment)));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether the segment is joined from inside its component at both ends.
+    fn goes_straight_through(&self, segment: usize) -> bool {
+        self.links[segment]
+            .iter()
+            .all(|link| link.is_some_and(|link| link.side == Side::Inside))
     }
 
     /// Whether two runs can be one piece of wire: both loose, two-ended
@@ -231,19 +266,36 @@ impl<'d> Joints<'d> {
     /// Part the segments joined into a loop: it has no end to list, so its
     /// wires stay as declared.
     fn part_loops(&mut self) {
+        for route in self.routes().into_iter().filter(|route| route.closed) {
+            for site in route.sites {
+                self.part(site.segment);
+            }
+        }
+    }
+
+    /// Every maximal run of linked segments, each segment in exactly one.
+    fn routes(&self) -> Vec<Route> {
         let mut reached = vec![false; self.segments.len()];
-        for segment in 0..self.segments.len() {
-            if let Some(start) = self.free_end(segment) {
-                for site in self.path(start) {
+        let mut routes = Vec::new();
+        for closed in [false, true] {
+            for segment in 0..self.segments.len() {
+                // What no free end leads to is a loop.
+                let start = if closed {
+                    Some(Site { segment, end: 0 })
+                } else {
+                    self.free_end(segment)
+                };
+                let Some(start) = start.filter(|_| !reached[segment]) else {
+                    continue;
+                };
+                let sites = self.path(start);
+                for site in &sites {
                     reached[site.segment] = true;
                 }
+                routes.push(Route { sites, closed });
             }
         }
-        for (segment, reached) in reached.into_iter().enumerate() {
-            if !reached {
-                self.part(segment);
-            }
-        }
+        routes
     }
 
     /// An end of `segment` that is joined to nothing.
@@ -254,12 +306,14 @@ impl<'d> Joints<'d> {
             .find(|&site| self.at(site).is_none())
     }
 
-    /// The segments from the free end `start` to the other free end, each
-    /// as the end it is entered by.
+    /// The segments from `start` to the free end that way, or back to
+    /// `start` in a loop, each as the end it is entered by.
     fn path(&self, start: Site) -> Vec<Site> {
         let mut path = vec![start];
         let mut site = start;
-        while let Some(link) = self.at(site.across()) {
+        while let Some(link) = self.at(site.across())
+            && link.to != start
+        {
             site = link.to;
             path.push(site);
         }
@@ -581,6 +635,73 @@ component Pass {
                 "Car: Car.a.a -> Car.unit.pass.p via Car.unit.in",
                 "Car: Car.unit.pass.q -> Car.b.a via Car.unit.out",
                 "Car.unit.pass: Car.unit.pass.p -> Car.unit.pass.q",
+            ]
+        );
+    }
+
+    #[test]
+    fn several_wires_straight_through_in_series_do_not_lead_through_a_part() {
+        let unit = |part: &str, inside: &str| {
+            design_with(
+                &format!(
+                    "component Unit {{ {part} pub port in \"IN\"; pub port out \"OUT\"; {inside} }}"
+                ),
+                "component Car { d: Dev; e: Dev; u: Unit;\n\
+                 wire red 1 [d.a, u.in] { length: 1m; }\n\
+                 wire red 1 [u.out, e.a] { length: 2m; } }\n",
+            )
+        };
+        let part = "part: \"U-1\";";
+        let two = "a: Pass; b: Pass; wire red 1 [in, a.p];\n\
+                   wire red 1 [a.q, b.p] { length: 1m; } wire red 1 [b.q, out];";
+        assert_eq!(
+            rows(&unit(part, two)),
+            [
+                "Car: Car.d.a -> Car.u.a.p via Car.u.in 1m",
+                "Car: Car.u.b.q -> Car.e.a via Car.u.out 2m",
+                "Car.u: Car.u.a.q -> Car.u.b.p 1m",
+                "Car.u.a: Car.u.a.p -> Car.u.a.q",
+                "Car.u.b: Car.u.b.p -> Car.u.b.q",
+            ]
+        );
+        let three = "a: Pass; b: Pass; c: Pass; wire red 1 [in, a.p];\n\
+                     wire red 1 [a.q, b.p]; wire red 1 [b.q, c.p]; wire red 1 [c.q, out];";
+        assert_eq!(
+            rows(&unit(part, three)),
+            [
+                "Car: Car.d.a -> Car.u.a.p via Car.u.in 1m",
+                "Car: Car.u.c.q -> Car.e.a via Car.u.out 2m",
+                "Car.u: Car.u.a.q -> Car.u.b.p",
+                "Car.u: Car.u.b.q -> Car.u.c.p",
+                "Car.u.a: Car.u.a.p -> Car.u.a.q",
+                "Car.u.b: Car.u.b.p -> Car.u.b.q",
+                "Car.u.c: Car.u.c.p -> Car.u.c.q",
+            ]
+        );
+        // The same way through a loom with no part number is one conductor.
+        assert_eq!(
+            rows(&unit("", two)),
+            [
+                "Car: Car.d.a -> Car.e.a via Car.u.in via Car.u.a.p via Car.u.a.q \
+                 via Car.u.b.p via Car.u.b.q via Car.u.out 4m"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_conductor_that_leaves_a_part_and_comes_back_in_is_one() {
+        // From one pin inside the unit to another, by a bulkhead outside.
+        let design = design_with(
+            "component Unit { part: \"U-1\"; pub port out \"OUT\"; pub port back \"BACK\"; dev: Dev;\n\
+             wire red 1 [dev.a, out]; wire red 1 [back, dev.b]; }",
+            "component Car { u: Unit; pass: Pass;\n\
+             wire red 1 [u.out, pass.p]; wire red 1 [pass.q, u.back]; }\n",
+        );
+        assert_eq!(
+            rows(&design),
+            [
+                "Car: Car.u.dev.a -> Car.u.dev.b via Car.u.out via Car.pass.p \
+                 via Car.pass.q via Car.u.back"
             ]
         );
     }
