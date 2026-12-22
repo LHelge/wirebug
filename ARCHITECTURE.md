@@ -1256,9 +1256,12 @@ is `export::records` (below), and the IR is not a wire format.
   linked from inside is a *continuation*, any other a *run*. A
   continuation at both its ends (straight through its component) links two
   runs, which happens only when they are `alike` (loose, two-ended, equal
-  colour, gauge, `type` and `part`) and no component passed on both sides
-  of it (its own, or one around it that carries both its ends on) has a
-  part number: a wire is cut at a part. Else both its links are undone. Links
+  colour, gauge, `type` and `part`) and the path goes straight
+  through no numbered component there: where it enters one with a part
+  number and later leaves it, every straight-through segment between is
+  parted, however many are in series, since a wire is cut at a part (a
+  path that leaves a part and comes back in ends inside it, and stays
+  joined). Else both its links are undone. Links
   that close a loop are undone too, so every path has two ends and the
   walk terminates. Each path is one `Conductor`, at the place and in the
   direction of its first segment in IR order — a run of the outermost
