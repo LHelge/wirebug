@@ -1256,7 +1256,9 @@ is `export::records` (below), and the IR is not a wire format.
   linked from inside is a *continuation*, any other a *run*. A
   continuation at both its ends (straight through its component) links two
   runs, which happens only when they are `alike` (loose, two-ended, equal
-  colour, gauge, `type` and `part`); else both its links are undone. Links
+  colour, gauge, `type` and `part`) and no component passed on both sides
+  of it (its own, or one around it that carries both its ends on) has a
+  part number: a wire is cut at a part. Else both its links are undone. Links
   that close a loop are undone too, so every path has two ends and the
   walk terminates. Each path is one `Conductor`, at the place and in the
   direction of its first segment in IR order — a run of the outermost
@@ -1350,7 +1352,9 @@ is `export::records` (below), and the IR is not a wire format.
   `Contact::Connectorless` port — not joined, so perhaps counted twice, or
   open (a boundary port on a component's own connector
   is a real termination) — and its `differing()` those whose
-  `Row::differences()` touch what is bought. `ComponentLine`
+  `Row::differences()` touch what is bought (`Row::differs_in_purchase`).
+  `CableLine.conductors` are the cables' rows, for the same count: a loose
+  wire that carries a cable's conductor on is on no wire line. `ComponentLine`
   reads the instances, keyed by `PartMeta.number`, else by type; the
   root, inline instances and, without a part number, assemblies
   (`Instance::is_assembly`: children and no port or connector of its own)

@@ -1,15 +1,17 @@
 //! The bill of materials: what a design is built from, counted per
 //! placement and grouped into lines of one thing to buy each.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
 
 use indexmap::IndexMap;
 
-use super::wires::{Cable, Contact, Copper, DeclaredValue, End, Row, RowLength, WireList};
+use super::wires::{Cable, Contact, Copper, End, Row, RowLength, WireList};
 use super::{Housing, PinTable, PinTables};
 use crate::dsl::ir::{
-    Connector, ConnectorTypeName, Design, Half, Instance, PartMeta, Splice, TypeName, WireColor,
+    CableMeta, Connector, ConnectorTypeName, Design, Half, Instance, PartMeta, Splice, TypeName,
+    WireColor,
 };
 
 /// A design's bill of materials: one [`Line`] per thing to buy, with how
@@ -34,8 +36,9 @@ pub struct Bom<'d> {
 impl<'d> From<&'d Design> for Bom<'d> {
     fn from(design: &'d Design) -> Self {
         let housings = HousingLine::all(&PinTables::from(design));
-        let cables = CableLine::all(design);
-        let wires = WireLine::all(&WireList::from(design));
+        let list = WireList::from(design);
+        let cables = CableLine::all(design, &list);
+        let wires = WireLine::all(&list);
         let components = ComponentLine::all(design);
         let splices = SpliceLine::all(design);
         Self {
@@ -289,10 +292,21 @@ pub struct CableLine<'d> {
     /// Every cable the line counts, in IR order of their owners, then in
     /// declaration order.
     pub cables: Vec<CablePlacement<'d>>,
+    /// The cables' conductors, as the wire list's rows: cable by cable,
+    /// each with the loose boundary wires that continue it.
+    pub conductors: Vec<Row<'d>>,
 }
 
 impl<'d> CableLine<'d> {
-    fn all(design: &'d Design) -> Vec<Self> {
+    fn all(design: &'d Design, list: &WireList<'d>) -> Vec<Self> {
+        // By the cable's address: a name is unique in one placement only.
+        // Only looked up, never iterated.
+        let mut conductors: HashMap<*const CableMeta, Vec<Row<'d>>> = HashMap::new();
+        for (row, _) in list.conductors() {
+            if let Some(cable) = row.cable {
+                conductors.entry(cable.meta).or_default().push(row.clone());
+            }
+        }
         let groups: Groups<_, _, _> = design
             .instances
             .values()
@@ -302,6 +316,7 @@ impl<'d> CableLine<'d> {
                     let line = Self {
                         cable_type,
                         cables: Vec::new(),
+                        conductors: Vec::new(),
                     };
                     let placement = CablePlacement {
                         owner,
@@ -313,7 +328,17 @@ impl<'d> CableLine<'d> {
             .collect();
         groups
             .into_iter()
-            .map(|(line, cables)| Self { cables, ..line })
+            .map(|(line, cables)| Self {
+                conductors: cables
+                    .iter()
+                    .filter_map(|placement| {
+                        conductors.remove(&std::ptr::from_ref(placement.cable.meta))
+                    })
+                    .flatten()
+                    .collect(),
+                cables,
+                ..line
+            })
             .collect()
     }
 
@@ -330,6 +355,15 @@ impl<'d> CableLine<'d> {
                     .map_or(RowLength::Unset, RowLength::Own)
             })
             .collect()
+    }
+
+    /// How many of the cables' conductors are carried on by a loose wire
+    /// that disagrees on what is bought ([`Row::differs_in_purchase`]). That
+    /// wire is no line of its own: the cable's conductor is taken to reach
+    /// all the way.
+    pub fn differing(&self) -> usize {
+        let differs = |row: &&Row<'_>| row.differs_in_purchase();
+        self.conductors.iter().filter(differs).count()
     }
 }
 
@@ -425,16 +459,10 @@ impl<'d> WireLine<'d> {
     /// How many of the conductors are joined from wires that disagree on
     /// what is bought: a continuation declares another colour, gauge,
     /// `type`, `part` or length than the line counts it under
-    /// ([`Row::differences`]).
+    /// ([`Row::differs_in_purchase`]).
     pub fn differing(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|row| {
-                row.differences()
-                    .iter()
-                    .any(|difference| !matches!(difference.value, DeclaredValue::Label(_)))
-            })
-            .count()
+        let differs = |row: &&Row<'_>| row.differs_in_purchase();
+        self.rows.iter().filter(differs).count()
     }
 }
 
@@ -1086,6 +1114,25 @@ component Pod {
         // The second pod's `feed` takes two wires: three conductors, and the
         // pod's is flagged.
         assert_eq!(lines, [("RD".to_string(), 5, 1), ("BK".to_string(), 2, 0)]);
+    }
+
+    #[test]
+    fn a_cable_line_counts_the_conductors_a_different_wire_carries_on() {
+        // Inside the second pod the core goes on as the pod says, red 1.
+        let design = bom_of(
+            "component Car { a: Node; b: Node; same: Pod; other: Pod; third: Pod;\n\
+             cable k { type: \"2-core\"; length: 5m; wire red 1 [a.a, same.feed]; wire red 1 [a.b, b.b]; }\n\
+             cable l { type: \"2-core\"; wire blue 0.5 [b.a, other.feed]; }\n\
+             cable m { type: \"1-core\"; wire red 1 [b.a, third.feed]; } }\n",
+        );
+        let bom = Bom::from(&design);
+        let lines: Vec<_> = cables(&bom)
+            .iter()
+            .map(|line| (line.cables.len(), line.conductors.len(), line.differing()))
+            .collect();
+        assert_eq!(lines, [(2, 3, 1), (1, 1, 0)]);
+        // The pods' own feed wires are not loose wire to buy besides.
+        assert!(wires(&bom).iter().all(|line| line.color.code() == "BK"));
     }
 
     #[test]

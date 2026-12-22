@@ -257,6 +257,15 @@ impl<'d> Row<'d> {
         }
         differences
     }
+
+    /// Whether the wires joined into the row disagree on what is bought:
+    /// one declares another colour, gauge, `type`, `part` or length
+    /// ([`Row::differences`]; a label is not bought).
+    pub fn differs_in_purchase(&self) -> bool {
+        self.differences()
+            .iter()
+            .any(|difference| !matches!(difference.value, DeclaredValue::Label(_)))
+    }
 }
 
 /// Something one of the wires joined into a [`Row`] declares, and the row,

@@ -56,7 +56,9 @@ struct LineRecord {
     placements: Vec<String>,
     /// For a wire: how many of `quantity` are joined from wires that
     /// disagree on what the line buys
-    /// ([`WireLine::differing`](crate::export::WireLine::differing)).
+    /// ([`WireLine::differing`](crate::export::WireLine::differing)). For a
+    /// cable: how many of its conductors are
+    /// ([`CableLine::differing`](crate::export::CableLine::differing)).
     differing: Option<usize>,
 }
 
@@ -81,6 +83,7 @@ impl From<&Line<'_>> for LineRecord {
             },
             Line::Cable(l) => Self {
                 item_type: l.cable_type.map(str::to_string),
+                differing: Some(l.differing()),
                 placements: l.cables.iter().map(ToString::to_string).collect(),
                 ..base
             },
