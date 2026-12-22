@@ -400,6 +400,48 @@ mod tests {
         assert_eq!(first.message, "first titled here");
     }
 
+    /// A port and an instance declared in two fragment files: each error is
+    /// on the repeat and points at the first declaration in its own file.
+    #[test]
+    fn a_name_declared_in_two_fragment_files_relates_the_first_in_its_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        manifest(dir.path());
+        let main = write(
+            dir.path(),
+            "main.wb",
+            "fragment \"loom.wb\";\n\n\ncomponent Lamp { }\ncomponent Root {\n    \
+             horn: Lamp;\n    pub port gnd \"GND\";\n}\n",
+        );
+        let loom = write(
+            dir.path(),
+            "loom.wb",
+            "use Lamp from \"main.wb\";\nextend Root {\n    horn: Lamp;\n    port gnd \"GND\";\n}\n",
+        );
+
+        let (by_uri, _) = check_open_documents([main.clone()].iter(), &Overlay::default());
+        let main_uri = uri::to_uri(&main.canonicalize().unwrap()).unwrap();
+        let loom_uri = uri::to_uri(&loom.canonicalize().unwrap()).unwrap();
+        let diags = by_uri.get(&loom_uri).expect("diagnostics on loom.wb");
+        for (code, repeat_line, first_line, message) in [
+            ("wirebug::duplicate_instance", 2, 5, "first used here"),
+            ("wirebug::duplicate_port", 3, 6, "first declared here"),
+        ] {
+            let dup = diags
+                .iter()
+                .find(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == code))
+                .unwrap_or_else(|| panic!("no {code}: {diags:?}"));
+            assert_eq!(dup.severity, Some(DiagnosticSeverity::ERROR));
+            assert_eq!(dup.range.start.line, repeat_line, "{code}");
+            let related = dup.related_information.as_deref().expect("related info");
+            let [first] = related else {
+                panic!("expected one related location, got {related:?}");
+            };
+            assert_eq!(first.location.uri, main_uri, "{code}");
+            assert_eq!(first.location.range.start.line, first_line, "{code}");
+            assert_eq!(first.message, message);
+        }
+    }
+
     #[test]
     fn overlapping_includes_are_published_with_both_includes() {
         let dir = tempfile::tempdir().expect("tempdir");

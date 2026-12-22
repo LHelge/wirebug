@@ -1,0 +1,7 @@
+// Longer than lamp.wb up to its definitions, so no offset of one file is
+// a declaration in the other.
+connector_type Plug "Plug 1p, spare" { }
+
+component Lamp {
+    pub port feed "FEED";
+}

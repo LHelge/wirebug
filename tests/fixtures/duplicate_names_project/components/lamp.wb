@@ -1,0 +1,5 @@
+component Lamp {
+    pub port pwr "PWR";
+}
+
+connector_type Plug "Plug 1p" { }

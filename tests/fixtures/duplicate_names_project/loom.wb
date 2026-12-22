@@ -1,0 +1,6 @@
+use Lamp from "components/lamp.wb";
+
+extend Vehicle {
+    horn: Lamp "Second horn";
+    port gnd "GND again";
+}

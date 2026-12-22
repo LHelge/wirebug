@@ -1,0 +1,84 @@
+---
+source: tests/cli.rs
+expression: report
+---
+wirebug::duplicate_type
+
+  x duplicate component type `Lamp`
+   ,-[tests/fixtures/duplicate_names_project/main.wb:7:5]
+ 6 | use Lamp from "components/lamp.wb";
+ 7 | use Lamp from "components/spare.wb";
+   :     ^^|^
+   :       `-- redefined here
+ 8 | use Plug from "components/lamp.wb";
+   `----
+
+Advice: 
+  > component type `Lamp` first defined here
+   ,-[tests/fixtures/duplicate_names_project/components/lamp.wb:1:11]
+ 1 | component Lamp {
+   :           ^^|^
+   :             `-- first defined here
+ 2 |     pub port pwr "PWR";
+   `----
+wirebug::duplicate_connector_type
+
+  x duplicate connector type `Plug`
+    ,-[tests/fixtures/duplicate_names_project/main.wb:9:5]
+  8 | use Plug from "components/lamp.wb";
+  9 | use Plug from "components/spare.wb";
+    :     ^^|^
+    :       `-- redefined here
+ 10 | fragment "loom.wb";
+    `----
+
+Advice: 
+  > connector type `Plug` first defined here
+   ,-[tests/fixtures/duplicate_names_project/components/lamp.wb:5:16]
+ 4 | 
+ 5 | connector_type Plug "Plug 1p" { }
+   :                ^^|^
+   :                  `-- first defined here
+   `----
+wirebug::duplicate_instance
+
+  x duplicate instance name `horn`
+   ,-[tests/fixtures/duplicate_names_project/loom.wb:4:5]
+ 3 | extend Vehicle {
+ 4 |     horn: Lamp "Second horn";
+   :     ^^|^
+   :       `-- reused here
+ 5 |     port gnd "GND again";
+   `----
+
+Advice: 
+  > instance name `horn` first used here
+    ,-[tests/fixtures/duplicate_names_project/main.wb:15:5]
+ 14 | 
+ 15 |     horn: Lamp "Horn";
+    :     ^^|^
+    :       `-- first used here
+ 16 | 
+    `----
+wirebug::duplicate_port
+
+  x duplicate port name `gnd`
+   ,-[tests/fixtures/duplicate_names_project/loom.wb:5:10]
+ 4 |     horn: Lamp "Second horn";
+ 5 |     port gnd "GND again";
+   :          ^|^
+   :           `-- redeclared here
+ 6 | }
+   `----
+  help: port names must be unique across a component, including across connectors
+
+Advice: 
+  > port name `gnd` first declared here
+    ,-[tests/fixtures/duplicate_names_project/main.wb:13:14]
+ 12 | component Vehicle {
+ 13 |     pub port gnd "GND";
+    :              ^|^
+    :               `-- first declared here
+ 14 | 
+    `----
+4 error(s), 0 warning(s)

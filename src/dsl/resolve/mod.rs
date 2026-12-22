@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use indexmap::IndexMap;
 
 use crate::dsl::ast::{self, Item};
-use crate::dsl::diagnostics::Problem;
+use crate::dsl::diagnostics::{DeclaredName, FirstDeclaration, Problem};
 use crate::dsl::ir::{CableName, ConnectorName, InstanceName, Pin, PortName, SpliceName, WireEnd};
 use crate::dsl::project::Project;
 use crate::dsl::span::{FileId, Span};
@@ -275,6 +275,60 @@ struct Resolver<'a> {
     problems: Vec<Problem>,
 }
 
+impl Resolver<'_> {
+    /// The problem of `name` declared at `at` after it was at `first`,
+    /// reported in `at`'s file. The two may be in different files (two
+    /// `extend` fragments, two `use`d files), and a problem's labels all
+    /// point into its one source: the first declaration is a label in the
+    /// same file, and a related note with its own source in another.
+    fn duplicate(&self, what: DeclaredName, name: &str, at: Span, first: Span) -> Problem {
+        let name = name.to_string();
+        let src = self.project.source(at.file);
+        let (first, first_elsewhere) = if first.file == at.file {
+            (Some(first.into()), Vec::new())
+        } else {
+            let elsewhere = FirstDeclaration {
+                what,
+                name: name.clone(),
+                src: self.project.source(first.file),
+                at: first.into(),
+            };
+            (None, vec![elsewhere])
+        };
+        let at = at.into();
+        match what {
+            DeclaredName::Instance => Problem::DuplicateInstance {
+                name,
+                src,
+                at,
+                first,
+                first_elsewhere,
+            },
+            DeclaredName::Port => Problem::DuplicatePort {
+                name,
+                src,
+                at,
+                first,
+                first_elsewhere,
+            },
+            DeclaredName::ComponentType => Problem::DuplicateType {
+                name,
+                src,
+                at,
+                first,
+                first_elsewhere,
+            },
+            DeclaredName::ConnectorType => Problem::DuplicateConnectorType {
+                name,
+                src,
+                at,
+                first,
+                first_elsewhere,
+            },
+        }
+    }
+}
+
 /// Shared harness for the resolve submodules' test suites: tiny
 /// project-on-disk builders and problem-code helpers.
 #[cfg(test)]
@@ -318,6 +372,39 @@ pub(super) mod testkit {
 
     pub(super) fn has(problems: &[Problem], code: &str) -> bool {
         codes(problems).iter().any(|c| c == code)
+    }
+
+    /// Where each problem is reported: `<code> @ <file>: <label> `<text>`, …`,
+    /// then a line of the same form per related note, its message in the
+    /// code's place. The text is what the label's span covers in the
+    /// source its own diagnostic carries.
+    pub(super) fn placed(problems: &[Problem]) -> Vec<String> {
+        use miette::Diagnostic;
+        let line = |what: String, d: &dyn Diagnostic| {
+            let src = d.source_code().expect("a source");
+            let mut file = String::new();
+            let labels: Vec<String> = d
+                .labels()
+                .into_iter()
+                .flatten()
+                .map(|label| {
+                    let read = src.read_span(label.inner(), 0, 0).expect("in the source");
+                    let path = std::path::Path::new(read.name().expect("a named source"));
+                    file = path.file_name().unwrap().to_string_lossy().into_owned();
+                    let text = std::str::from_utf8(read.data()).expect("utf-8");
+                    format!("{} `{text}`", label.label().unwrap_or_default())
+                })
+                .collect();
+            format!("{what} @ {file}: {}", labels.join(", "))
+        };
+        let mut lines = Vec::new();
+        for problem in problems {
+            lines.push(line(problem.code().expect("a code").to_string(), problem));
+            for note in problem.related().into_iter().flatten() {
+                lines.push(line(note.to_string(), note));
+            }
+        }
+        lines
     }
 
     /// A one-component project with an inline connector: `m` holds a `leaf`

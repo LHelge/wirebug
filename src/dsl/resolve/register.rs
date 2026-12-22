@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use indexmap::IndexMap;
 
 use crate::dsl::ast::{self, Member};
-use crate::dsl::diagnostics::Problem;
+use crate::dsl::diagnostics::{DeclaredName, Problem};
 use crate::dsl::ir::{ConnectorName, InstanceName, Pin, PortName, SpliceName};
 use crate::dsl::span::{FileId, Span};
 
@@ -61,7 +61,7 @@ impl<'a> Resolver<'a> {
 
         for member in &def.members {
             match member {
-                Member::Port(port) => self.add_port(&mut ports, port, None, file),
+                Member::Port(port) => self.add_port(&mut ports, port, None),
                 Member::Connector(conn) => {
                     let name = conn.name.node.as_str();
                     if let Some(&first) = connector_names.get(name) {
@@ -81,7 +81,7 @@ impl<'a> Resolver<'a> {
                     };
                     connector_index += 1;
                     for port in &conn.ports {
-                        self.add_port(&mut ports, port, Some(cref), file);
+                        self.add_port(&mut ports, port, Some(cref));
                     }
                     self.check_duplicate_pins(name, &conn.ports, file);
                 }
@@ -115,7 +115,7 @@ impl<'a> Resolver<'a> {
                     };
                     connector_index += 1;
                     for port in &conn.ports {
-                        self.add_port(&mut ports, port, Some(cref), file);
+                        self.add_port(&mut ports, port, Some(cref));
                     }
                     self.check_duplicate_pins(conn.name.node.as_str(), &conn.ports, file);
                 }
@@ -128,12 +128,13 @@ impl<'a> Resolver<'a> {
                         .map(|f| f.ast.name.span)
                         .or_else(|| inlines.get(&name).map(|f| f.ast.name.span));
                     if let Some(first) = first {
-                        self.problems.push(Problem::DuplicateInstance {
-                            name: name.to_string(),
-                            src: self.project.source(file),
-                            at: inst.name.span.into(),
-                            first: first.into(),
-                        });
+                        let problem = self.duplicate(
+                            DeclaredName::Instance,
+                            name.as_str(),
+                            inst.name.span,
+                            first,
+                        );
+                        self.problems.push(problem);
                     } else {
                         instances.insert(
                             name,
@@ -151,12 +152,13 @@ impl<'a> Resolver<'a> {
                         .map(|f| f.ast.name.span)
                         .or_else(|| inlines.get(&name).map(|f| f.ast.name.span));
                     if let Some(first) = first {
-                        self.problems.push(Problem::DuplicateInstance {
-                            name: name.to_string(),
-                            src: self.project.source(file),
-                            at: inline.name.span.into(),
-                            first: first.into(),
-                        });
+                        let problem = self.duplicate(
+                            DeclaredName::Instance,
+                            name.as_str(),
+                            inline.name.span,
+                            first,
+                        );
+                        self.problems.push(problem);
                         continue;
                     }
                     // The inline's own port set — a fresh map, so its port
@@ -171,7 +173,7 @@ impl<'a> Resolver<'a> {
                                 at: port.name.span.into(),
                             });
                         }
-                        self.add_port(&mut inline_ports, port, None, file);
+                        self.add_port(&mut inline_ports, port, None);
                     }
                     self.check_duplicate_pins(inline.name.node.as_str(), &inline.ports, file);
                     inlines.insert(
@@ -263,16 +265,16 @@ impl<'a> Resolver<'a> {
         ports: &mut IndexMap<PortName, PortFacts<'a>>,
         port: &'a ast::Port,
         connector: Option<ConnectorRef<'a>>,
-        file: FileId,
     ) {
         let name = PortName::from(port.name.node.as_str());
         if let Some(first) = ports.get(&name) {
-            self.problems.push(Problem::DuplicatePort {
-                name: name.to_string(),
-                src: self.project.source(file),
-                at: port.name.span.into(),
-                first: first.span.into(),
-            });
+            let problem = self.duplicate(
+                DeclaredName::Port,
+                name.as_str(),
+                port.name.span,
+                first.span,
+            );
+            self.problems.push(problem);
             return;
         }
         ports.insert(

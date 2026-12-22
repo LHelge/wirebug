@@ -7,7 +7,9 @@
 use std::collections::HashMap;
 
 use crate::dsl::ast;
-use crate::dsl::diagnostics::{OrphanFragmentCause, OtherDeclaration, Problem, SpliceClash};
+use crate::dsl::diagnostics::{
+    DeclaredName, OrphanFragmentCause, OtherDeclaration, Problem, SpliceClash,
+};
 use crate::dsl::span::{FileId, Span};
 
 use super::{ComponentScope, DefId, Resolver};
@@ -98,12 +100,13 @@ impl<'a> Resolver<'a> {
                 [root] => move_first(group, *root),
                 [first, rest @ ..] => {
                     for &dup in rest {
-                        self.problems.push(Problem::DuplicateType {
-                            name: self.defs[dup].name.to_string(),
-                            src: self.project.source(self.defs[dup].file),
-                            at: self.defs[dup].ast.name.span.into(),
-                            first: self.defs[*first].ast.name.span.into(),
-                        });
+                        let problem = self.duplicate(
+                            DeclaredName::ComponentType,
+                            self.defs[dup].name,
+                            self.defs[dup].ast.name.span,
+                            self.defs[*first].ast.name.span,
+                        );
+                        self.problems.push(problem);
                     }
                     move_first(group, *first);
                 }
@@ -195,7 +198,6 @@ impl<'a> Resolver<'a> {
             let mut instances: HashMap<String, Span> = HashMap::new();
             let mut ports: HashMap<String, Span> = HashMap::new();
             for &f in group {
-                let file = self.defs[f].file;
                 // Instances and inlines share one namespace across fragments.
                 let named = self.defs[f]
                     .instances
@@ -209,24 +211,24 @@ impl<'a> Resolver<'a> {
                     );
                 for (name, span) in named {
                     if let Some(first) = instances.get(name.as_str()).copied() {
-                        problems.push(Problem::DuplicateInstance {
-                            name: name.to_string(),
-                            src: self.project.source(file),
-                            at: span.into(),
-                            first: first.into(),
-                        });
+                        problems.push(self.duplicate(
+                            DeclaredName::Instance,
+                            name.as_str(),
+                            span,
+                            first,
+                        ));
                     } else {
                         instances.insert(name.to_string(), span);
                     }
                 }
                 for (name, facts) in &self.defs[f].ports {
                     if let Some(first) = ports.get(name.as_str()).copied() {
-                        problems.push(Problem::DuplicatePort {
-                            name: name.to_string(),
-                            src: self.project.source(file),
-                            at: facts.span.into(),
-                            first: first.into(),
-                        });
+                        problems.push(self.duplicate(
+                            DeclaredName::Port,
+                            name.as_str(),
+                            facts.span,
+                            first,
+                        ));
                     } else {
                         ports.insert(name.to_string(), facts.span);
                     }
@@ -324,7 +326,7 @@ mod tests {
     use miette::Diagnostic;
 
     use crate::dsl::diagnostics::Problem;
-    use crate::dsl::resolve::testkit::{LEAF, codes, has, problems, with_resolved};
+    use crate::dsl::resolve::testkit::{LEAF, codes, has, placed, problems, with_resolved};
 
     #[test]
     fn extend_fragment_merges_into_the_root_component() {
@@ -539,19 +541,80 @@ mod tests {
     }
 
     #[test]
-    fn instance_declared_in_two_fragments_is_duplicate() {
+    fn a_name_declared_in_two_fragment_files_labels_each_declaration_in_its_file() {
+        for (root, extend, repeat, first) in [
+            (
+                "dup: leaf \"D\";",
+                "dup: leaf \"D2\";",
+                "wirebug::duplicate_instance @ loom.wb: reused here `dup`",
+                "instance name `dup` first used here @ main.wb: first used here `dup`",
+            ),
+            // An inline connector shares the instances' namespace.
+            (
+                "dup: leaf \"D\";",
+                "inline dup { port x \"X\" pin 1; }",
+                "wirebug::duplicate_instance @ loom.wb: reused here `dup`",
+                "instance name `dup` first used here @ main.wb: first used here `dup`",
+            ),
+            (
+                "pub port gnd \"GND\";",
+                "port gnd \"GND\";",
+                "wirebug::duplicate_port @ loom.wb: redeclared here `gnd`",
+                "port name `gnd` first declared here @ main.wb: first declared here `gnd`",
+            ),
+        ] {
+            let p = problems(&[
+                (
+                    "main.wb",
+                    &format!(
+                        "use leaf from \"leaf.wb\";\nfragment \"loom.wb\";\n\
+                         component vehicle {{ {root} }}\n"
+                    ),
+                ),
+                (
+                    "loom.wb",
+                    &format!("use leaf from \"leaf.wb\";\nextend vehicle {{ {extend} }}\n"),
+                ),
+                ("leaf.wb", LEAF),
+            ]);
+            assert_eq!(placed(&p), [repeat, first], "{extend}");
+        }
+    }
+
+    #[test]
+    fn two_fragments_of_one_file_label_both_declarations_of_a_name() {
+        let p = problems(&[(
+            "main.wb",
+            "component vehicle { pub port gnd \"GND\"; }\nextend vehicle { port gnd \"GND\"; }\n",
+        )]);
+        assert_eq!(
+            placed(&p),
+            ["wirebug::duplicate_port @ main.wb: redeclared here `gnd`, first declared here `gnd`"]
+        );
+    }
+
+    #[test]
+    fn two_root_components_one_extend_joins_are_each_labelled_in_their_file() {
+        // Each file's `fragment` line merges the one `extend` into its own
+        // `component`, so the group ends up with two roots.
         let p = problems(&[
             (
                 "main.wb",
-                "use vehicle from \"traction.wb\";\nuse leaf from \"leaf.wb\";\n\
-                 component vehicle { dup: leaf \"D\"; }\n",
+                "// the first of the two\nfragment \"loom.wb\";\nfragment \"other.wb\";\n\
+                 component vehicle { }\n",
             ),
+            ("loom.wb", "extend vehicle { }\n"),
             (
-                "traction.wb",
-                "use leaf from \"leaf.wb\";\nextend vehicle { dup: leaf \"D2\"; }\n",
+                "other.wb",
+                "fragment \"loom.wb\";\ncomponent vehicle { }\nview schematic \"V\" { }\n",
             ),
-            ("leaf.wb", LEAF),
         ]);
-        assert!(has(&p, "wirebug::duplicate_instance"), "{:?}", codes(&p));
+        assert_eq!(
+            placed(&p),
+            [
+                "wirebug::duplicate_type @ other.wb: redefined here `vehicle`",
+                "component type `vehicle` first defined here @ main.wb: first defined here `vehicle`"
+            ]
+        );
     }
 }

@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::dsl::ast;
-use crate::dsl::diagnostics::{Problem, UnusedFragmentReason};
+use crate::dsl::diagnostics::{DeclaredName, Problem, UnusedFragmentReason};
 use crate::dsl::project::Project;
 use crate::dsl::span::{FileId, Span};
 
@@ -45,7 +45,6 @@ impl<'a> Resolver<'a> {
                     &mut scope,
                     self.defs[id].name,
                     id,
-                    fid,
                     self.defs[id].ast.name.span,
                 ) {
                     self.groups.link(into, extra);
@@ -56,7 +55,6 @@ impl<'a> Resolver<'a> {
                     &mut connector_type_scope,
                     self.connector_types[id].name,
                     id,
-                    fid,
                     self.connector_types[id].ast.name.span,
                 );
             }
@@ -84,7 +82,7 @@ impl<'a> Resolver<'a> {
                 match (component, connector_type) {
                     (Some(id), _) => {
                         if let Some((into, extra)) =
-                            self.insert_type(&mut scope, wanted, id, fid, use_decl.name.span)
+                            self.insert_type(&mut scope, wanted, id, use_decl.name.span)
                         {
                             merges.push((use_decl.span.start, into, extra));
                         }
@@ -93,7 +91,6 @@ impl<'a> Resolver<'a> {
                         &mut connector_type_scope,
                         wanted,
                         id,
-                        fid,
                         use_decl.name.span,
                     ),
                     (None, None) => self.problems.push(Problem::UnresolvedImport {
@@ -263,7 +260,6 @@ impl<'a> Resolver<'a> {
         scope: &mut HashMap<String, DefId>,
         name: &str,
         id: DefId,
-        file: FileId,
         at: Span,
     ) -> Option<(DefId, DefId)> {
         if let Some(&first) = scope.get(name) {
@@ -280,12 +276,13 @@ impl<'a> Resolver<'a> {
                 }
                 return Some((first, id));
             }
-            self.problems.push(Problem::DuplicateType {
-                name: name.to_string(),
-                src: self.project.source(file),
-                at: at.into(),
-                first: self.defs[first].ast.name.span.into(),
-            });
+            let problem = self.duplicate(
+                DeclaredName::ComponentType,
+                name,
+                at,
+                self.defs[first].ast.name.span,
+            );
+            self.problems.push(problem);
         } else {
             scope.insert(name.to_string(), id);
         }
@@ -297,16 +294,16 @@ impl<'a> Resolver<'a> {
         scope: &mut HashMap<String, ConnectorTypeId>,
         name: &str,
         id: ConnectorTypeId,
-        file: FileId,
         at: Span,
     ) {
         if let Some(&first) = scope.get(name) {
-            self.problems.push(Problem::DuplicateConnectorType {
-                name: name.to_string(),
-                src: self.project.source(file),
-                at: at.into(),
-                first: self.connector_types[first].ast.name.span.into(),
-            });
+            let problem = self.duplicate(
+                DeclaredName::ConnectorType,
+                name,
+                at,
+                self.connector_types[first].ast.name.span,
+            );
+            self.problems.push(problem);
         } else {
             scope.insert(name.to_string(), id);
         }
@@ -431,7 +428,7 @@ mod tests {
 
     use crate::dsl::ast;
     use crate::dsl::diagnostics::Problem;
-    use crate::dsl::resolve::testkit::{LEAF, codes, has, problems, with_resolved};
+    use crate::dsl::resolve::testkit::{LEAF, codes, has, placed, problems, with_resolved};
 
     #[test]
     fn unresolved_import_is_reported() {
@@ -534,6 +531,32 @@ mod tests {
                 assert!(reused[0].ends_with("b.wb"), "{reused:?}");
             },
         );
+    }
+
+    #[test]
+    fn a_type_imported_from_two_files_labels_the_first_in_the_file_that_defines_it() {
+        for (definition, repeat, first) in [
+            (
+                "component lamp { }",
+                "wirebug::duplicate_type @ main.wb: redefined here `lamp`",
+                "component type `lamp` first defined here @ one.wb: first defined here `lamp`",
+            ),
+            (
+                "connector_type lamp \"L\" { }",
+                "wirebug::duplicate_connector_type @ main.wb: redefined here `lamp`",
+                "connector type `lamp` first defined here @ one.wb: first defined here `lamp`",
+            ),
+        ] {
+            let p = problems(&[
+                (
+                    "main.wb",
+                    "use lamp from \"one.wb\";\nuse lamp from \"two.wb\";\ncomponent m { }\n",
+                ),
+                ("one.wb", definition),
+                ("two.wb", definition),
+            ]);
+            assert_eq!(placed(&p), [repeat, first], "{definition}");
+        }
     }
 
     #[test]
