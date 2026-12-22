@@ -1,10 +1,10 @@
 ---
-id: wc7
+id: ygw.7g
 title: Connector and cable designators repeated across extend fragments are not reported
 status: open
 priority: P2
 created: "2026-12-22T17:02:42.322826597Z"
-updated: "2026-12-22T17:02:42.322826597Z"
+updated: "2026-12-22T18:40:30.106786157Z"
 tags:
   - dsl
   - check
