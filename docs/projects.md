@@ -153,6 +153,10 @@ view schematic "Traction" {
   pulled in (`orphan_fragment` otherwise, its help naming the `use` to
   add).
 - Each part brings its own `use`s for the types it places.
+- A name that must be unique within a component must be so across all its
+  parts: an instance or inline (`duplicate_instance`), a port
+  (`duplicate_port`), a connector (`duplicate_connector_name`), a cable
+  (`duplicate_cable_name`) and a splice (`duplicate_splice_name`).
 - A file of `fragment` lines that pulls in further files of `extend`s needs
   the component in its own scope: an `extend` of its own, or
   `use Vehicle from "../main.wb";`.

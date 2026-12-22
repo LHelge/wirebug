@@ -134,7 +134,8 @@ cable motor_phases "Motor phases" {
 ```
 
 `cable <name> ["<label>"] { … }` is a member of a component. The name is its
-designator, unique within the component (`duplicate_cable_name`); the label
+designator, unique within the component, across all its
+[`extend`](projects.md#extend) parts (`duplicate_cable_name`); the label
 titles its box, the name when it is left out. The body holds, in any order:
 
 - `type: "<string>";` — the cable's construction.

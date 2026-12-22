@@ -42,7 +42,7 @@ cable can2 "CAN2" {
 }
 ```
 
-- `cable <name> ["<label>"] { … }`, a component member: conductors that run together; harness views draw it as a box titled with the label (default: the name). Names unique per component (`duplicate_cable_name`).
+- `cable <name> ["<label>"] { … }`, a component member: conductors that run together; harness views draw it as a box titled with the label (default: the name). Names unique per component, `extend` parts included (`duplicate_cable_name`).
 - Body, in any order: `type: "<string>";`, `length: <length>;` (only these two keys; `part` is per wire), conductors, `twisted` pairs, at most one `shield`.
 - A conductor is a `wire` with exactly two ends (`cable_wire_arity`); a rail stays a loose wire. A conductor's own `length` overrides the cable's. No conductor: `empty_cable` (warning). Cable wires are ordinary connections, drawn in schematics too.
 - `twisted { <wire> <wire> [<shield>] }`: exactly two wires, else a syntax error.
