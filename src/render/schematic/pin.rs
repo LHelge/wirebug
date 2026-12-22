@@ -20,6 +20,8 @@ const FONT_SIZE: f64 = 10.0;
 const FONT: Font = Font::italic(FONT_SIZE);
 const ASCENT: f64 = 9.1;
 const DESCENT: f64 = 2.2;
+/// Half the 4-unit `wire-casing` stroke.
+const CASING_HALF: f64 = 2.0;
 
 /// Which way a pin annotation reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +180,62 @@ impl PinAnnotation {
     /// the layout's flat estimate can fall short.
     pub(super) fn bound(&self, side: Side, pos: Point) -> Bounds {
         self.extent_of(side, pos, FONT.width(&self.text))
+    }
+
+    /// The lane beside the port's stub that a wire must stay out of to
+    /// leave the text readable: from the port and its stub's line out past
+    /// the text, in whole grid steps, so its edges are lines a wire can
+    /// run on. It is never wider than the port pitch beside a west or east
+    /// stub, so it stays off the next port's line.
+    pub(super) fn lane(&self, side: Side, pos: Point, step: f64) -> Bounds {
+        let snap = |length: f64| ((length - 1e-6) / step).ceil() * step;
+        let text = self.bound(side, pos);
+        let (left, right) = (text.origin.x, text.origin.x + text.width);
+        let (top, bottom) = (text.origin.y, text.origin.y + text.height);
+        // Along the text's length a wire's casing must clear it too; across
+        // it, its ascent and descent are room enough. A pin number has no
+        // descender for a wire below it to meet.
+        let past = |length: f64| snap(length + CASING_HALF);
+        let turned = self.orientation == PinOrientation::Vertical;
+        let (x0, x1, y0, y1) = match side {
+            Side::West | Side::East => {
+                let high = snap(pos.y - top).min(2.0 * step);
+                let (x0, x1) = match side {
+                    Side::West => (pos.x - past(pos.x - left), pos.x),
+                    _ => (pos.x, pos.x + past(right - pos.x)),
+                };
+                (x0, x1, pos.y - high, pos.y)
+            }
+            Side::North if turned => (
+                pos.x,
+                pos.x + snap(right - pos.x),
+                pos.y - past(pos.y - top),
+                pos.y,
+            ),
+            Side::South if turned => (
+                pos.x - snap(pos.x - left),
+                pos.x,
+                pos.y,
+                pos.y + past(bottom - pos.y),
+            ),
+            Side::North => (
+                pos.x,
+                pos.x + past(right - pos.x),
+                pos.y - snap(pos.y - top),
+                pos.y,
+            ),
+            Side::South => (
+                pos.x,
+                pos.x + past(right - pos.x),
+                pos.y,
+                pos.y + snap(bottom - DESCENT - pos.y),
+            ),
+        };
+        Bounds {
+            origin: Point::new(x0, y0),
+            width: x1 - x0,
+            height: y1 - y0,
+        }
     }
 
     /// The area the text covers at [`Self::placement`] when it is `width`
@@ -463,6 +521,40 @@ component sys {
                 let at = text.placement(side, Point::ORIGIN);
                 assert_eq!(at.x, sign * across, "{side:?} at {spacing}");
             }
+        }
+    }
+
+    #[test]
+    fn an_annotation_s_lane_runs_out_past_its_text_in_whole_steps() {
+        let step = 20.0;
+        for (side, orientation) in [
+            (Side::West, PinOrientation::Horizontal),
+            (Side::East, PinOrientation::Horizontal),
+            (Side::North, PinOrientation::Vertical),
+            (Side::South, PinOrientation::Vertical),
+        ] {
+            let text = PinAnnotation::new("bms_signals:6".to_string(), orientation, 2.0 * step);
+            let bound = text.bound(side, Point::ORIGIN);
+            let lane = text.lane(side, Point::ORIGIN, step);
+            let edges = |b: &Bounds| {
+                let Point { x, y } = b.origin;
+                [x, x + b.width, y, y + b.height]
+            };
+            for edge in edges(&lane) {
+                assert_eq!(edge % step, 0.0, "{side:?}: {lane:?}");
+            }
+            // It holds the text, and has the port's own line for an edge.
+            let ([l, r, t, b], [tl, tr, tt, tb]) = (edges(&lane), edges(&bound));
+            assert!(
+                l <= tl && tr <= r && t <= tt && tb <= b,
+                "{side:?}: {lane:?}"
+            );
+            let own = match side {
+                Side::West | Side::East => b,
+                Side::North => l,
+                Side::South => r,
+            };
+            assert_eq!(own, 0.0, "{side:?}: {lane:?}");
         }
     }
 }

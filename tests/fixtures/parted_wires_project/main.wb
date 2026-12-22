@@ -1,0 +1,61 @@
+// Schematics whose wires could hide something: each other, a pin
+// annotation, or a wire code. Every net has a color of its own, so a drawn
+// wire tells which net it is of.
+
+use Pack from "pack.wb";
+
+component Vehicle {
+    a:     Node;
+    b:     Node;
+    c:     Node;
+    d:     Node;
+    left:  Pair;
+    right: Pair;
+    msd:   Pack "MSD";
+    front: Pack "Front";
+    rear:  Pack "Rear";
+
+    // Two wires that swap rows between four boxes.
+    wire red  1 [a.p, b.p];
+    wire blue 1 [c.p, d.p];
+
+    // The same between two facing boxes, on neighbouring rows.
+    wire green  0.5 [left.tx, right.rx];
+    wire yellow 0.5 [left.rx, right.tx];
+
+    // Loops and a long way round under three boxes with annotated ports.
+    wire orange 25  [msd.hv,         rear.sense];
+    wire brown  0.5 [msd.lock_out,   front.lock_in];
+    wire violet 0.5 [front.lock_out, rear.lock_in];
+
+    component Node {
+        pub port p "P";
+    }
+
+    component Pair {
+        pub port tx "TX";
+        pub port rx "RX";
+    }
+}
+
+view schematic "Swapped rows" {
+    include a at (0, 0) ports { east: p; }
+    include b at (16, 8) ports { west: p; }
+    include c at (0, 8) ports { east: p; }
+    include d at (16, 0) ports { west: p; }
+}
+
+view schematic "Facing" {
+    include left  at (0, 0) ports { east: tx, rx; }
+    include right at (20, 0) ports { west: tx, rx; }
+}
+
+view schematic "Under the packs" {
+    grid: 20;
+    include msd at (0, 0) ports {
+        west:  hv;
+        south: lock_in, lock_out;
+    }
+    include front at (16, 0) ports { south: lock_in, lock_out; }
+    include rear  at (32, 0) ports { south: lock_in, sense; }
+}

@@ -1,0 +1,5 @@
+[project]
+name = "parted-wires-project"
+version = "0.1.0"
+description = "Schematic fixture: wires that could hide each other, a pin annotation or a wire code"
+revision = "fixture"

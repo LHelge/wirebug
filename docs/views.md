@@ -118,7 +118,10 @@ is `unroutable_wire`. A gap of two steps
 between boxes holds one wire, and each further wire through it needs two
 steps more: with less, two wires are drawn on one line, and when they
 belong to different nets `check` warns that they cannot be told apart
-(`overlapping_wires`).
+(`overlapping_wires`). Two wires that cross over between facing boxes need
+four steps, like any two. A wire bends past the pin numbers beside a port
+where that costs no further bend, so leave room below or above a box whose
+ports have long ones (`bms_signals:6`).
 
 ### Enclosure
 

@@ -22,47 +22,28 @@ use crate::render::geometry::Point;
 /// pass runs first and its result is applied before the vertical pass:
 /// a vertical segment's span depends on the `y` its horizontal neighbours
 /// just took. `obstacles` are the clearance-inflated component rectangles.
-///
-/// Returns the pairs of routes left on one line: a channel between walls
-/// with no room to hold them apart (see [`solve_axis`]).
+/// `pin_lanes` are the pin annotations' lanes, kept clear of where the
+/// obstacles leave room.
 pub(super) fn place(
     shapes: &mut [Option<Vec<Segment>>],
     channels: &[Channel],
     raws: &[RawRoute],
     obstacles: &[Rect],
+    pin_lanes: &[Rect],
     gap: f64,
-) -> Vec<(usize, usize)> {
-    let horizontal = solve_axis(
-        shapes,
-        channels,
-        raws,
-        obstacles,
-        Orientation::Horizontal,
-        gap,
-    );
-    apply(shapes, &horizontal.perps);
-    let vertical = solve_axis(
-        shapes,
-        channels,
-        raws,
-        obstacles,
-        Orientation::Vertical,
-        gap,
-    );
-    apply(shapes, &vertical.perps);
-    let mut together = horizontal.together;
-    together.extend(vertical.together);
-    together.sort_unstable();
-    together.dedup();
-    together
-}
-
-/// One axis solved: the new `perp` of every segment of the orientation as
-/// `(route, segment, perp)`, and the pairs of routes, lower index first,
-/// whose segments were squeezed onto one line.
-struct Solved {
-    perps: Vec<(usize, usize, f64)>,
-    together: Vec<(usize, usize)>,
+) {
+    for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+        let solved = solve_axis(
+            shapes,
+            channels,
+            raws,
+            obstacles,
+            pin_lanes,
+            orientation,
+            gap,
+        );
+        apply(shapes, &solved);
+    }
 }
 
 /// Write solved perpendicular coordinates back onto their segments.
@@ -76,16 +57,18 @@ fn apply(shapes: &mut [Option<Vec<Segment>>], assignment: &[(usize, usize, f64)]
     }
 }
 
-/// Solve one axis: the new `perp` for every segment of `orientation`.
+/// Solve one axis: the new `perp` for every segment of `orientation`, as
+/// `(route, segment, perp)`.
 /// Pure: reads the current segments, writes nothing.
 fn solve_axis(
     shapes: &[Option<Vec<Segment>>],
     channels: &[Channel],
     raws: &[RawRoute],
     obstacles: &[Rect],
+    pin_lanes: &[Rect],
     orientation: Orientation,
     gap: f64,
-) -> Solved {
+) -> Vec<(usize, usize, f64)> {
     // Each segment's extent along its parallel axis, from its neighbours'
     // current `perp`. A segment of this orientation runs between two of
     // the *other* orientation, whose `perp` this pass leaves fixed — so
@@ -145,9 +128,13 @@ fn solve_axis(
                     span_at(&spans, left_route, left_seg),
                     span_at(&spans, right_route, right_seg),
                 ) {
+                    let mut pair = [(left_route, left_seg), (right_route, right_seg)];
+                    if must_swap(shapes, raws, pair) {
+                        pair.reverse();
+                    }
                     separations.push(Separation {
-                        left: var_of[&(left_route, left_seg)],
-                        right: var_of[&(right_route, right_seg)],
+                        left: var_of[&pair[0]],
+                        right: var_of[&pair[1]],
                         squeeze: Squeeze::Apart,
                     });
                 }
@@ -161,6 +148,9 @@ fn solve_axis(
     let segments = vars.len();
     let mut room = vec![(f64::NEG_INFINITY, f64::INFINITY); segments];
     let mut walls = Vec::new();
+    // The same for the pin annotations' lanes, but given up for a segment
+    // that has nowhere else to go.
+    let mut lanes: Vec<LaneWall> = Vec::new();
     for (vi, &(ri, si)) in owner.iter().enumerate() {
         let Some(segs) = shapes[ri].as_ref() else {
             continue;
@@ -196,6 +186,23 @@ fn solve_axis(
                 }
             }
         }
+        for r in pin_lanes {
+            // A segment the router sent through the lane had no better way.
+            let clear = !crosses(seg.perp, lo, hi, orientation, r);
+            if clear && let Some((at, below)) = wall_for(seg.perp, lo, hi, orientation, r) {
+                let wall = vars.len();
+                vars.push(Var {
+                    desired: at,
+                    strength: Strength::Wall,
+                });
+                lanes.push(LaneWall {
+                    segment: vi,
+                    wall,
+                    at,
+                    below,
+                });
+            }
+        }
     }
 
     // The solver takes a separation it cannot keep as binding and gives a
@@ -203,7 +210,8 @@ fn solve_axis(
     // first: while a segment ends up past one, the separations pushing it
     // there are squeezed a notch (the full gap, half of it, none) and the
     // axis solved again. With no gap left every segment may keep the line
-    // it was routed on, which is inside its walls.
+    // it was routed on, which is inside its walls. Before any wires are
+    // squeezed together the pin annotations' lanes give way.
     let positions = loop {
         let cons: Vec<Constraint> = separations
             .iter()
@@ -213,13 +221,27 @@ fn solve_axis(
                 gap: s.squeeze.of(gap),
             })
             .chain(walls.iter().copied())
+            .chain(lanes.iter().map(LaneWall::constraint))
             .collect();
         let positions = vpsc::solve(&vars, &cons);
         let past_a_wall: Vec<bool> = (0..segments)
             .map(|vi| positions[vi] < room[vi].0 - EPS || positions[vi] > room[vi].1 + EPS)
             .collect();
+        let in_a_lane: Vec<bool> = lanes
+            .iter()
+            .map(|lane| lane.is_passed_by(positions[lane.segment]))
+            .collect();
+        if in_a_lane.contains(&true) {
+            let mut passed = in_a_lane.into_iter();
+            lanes.retain(|_| passed.next() != Some(true));
+            continue;
+        }
         if !past_a_wall.contains(&true) {
             break positions;
+        }
+        if !lanes.is_empty() {
+            lanes.clear();
+            continue;
         }
         let squeezable = |s: &Separation| s.squeeze != Squeeze::Together;
         // The separations on the segments past a wall; once those are
@@ -238,21 +260,114 @@ fn solve_axis(
             break positions;
         }
     };
-    let together = separations
-        .iter()
-        .filter(|s| s.squeeze == Squeeze::Together)
-        .filter(|s| (positions[s.left] - positions[s.right]).abs() < EPS)
-        .map(|s| {
-            let (a, b) = (owner[s.left].0, owner[s.right].0);
-            (a.min(b), a.max(b))
-        })
-        .collect();
-    let perps = owner
+    owner
         .iter()
         .enumerate()
         .map(|(vi, &(ri, si))| (ri, si, positions[vi]))
-        .collect();
-    Solved { perps, together }
+        .collect()
+}
+
+/// Whether two segments sharing a channel, in its order, must stand the
+/// other way round. Where both end on one line fixed by their ports and
+/// turn opposite ways along it, the one turning toward smaller coordinates
+/// must come first: the other way round the two run on top of each other
+/// between them, and no nudging moves a line held by a port. Ends that ask
+/// for both orders settle nothing (two crossed wires, which
+/// `super::super::mend` reroutes).
+fn must_swap(
+    shapes: &[Option<Vec<Segment>>],
+    raws: &[RawRoute],
+    pair: [(usize, usize); 2],
+) -> bool {
+    let [first, second] = pair.map(|(route, segment)| {
+        let segments = shapes[route].as_deref().unwrap_or_default();
+        port_turns(segments, &raws[route], segment)
+    });
+    let mut kept = false;
+    let mut swapped = false;
+    for a in first.iter().flatten() {
+        for b in second.iter().flatten() {
+            if (a.line - b.line).abs() < EPS && a.toward_larger != b.toward_larger {
+                kept |= b.toward_larger;
+                swapped |= a.toward_larger;
+            }
+        }
+    }
+    swapped && !kept
+}
+
+/// Where a segment turns onto the line of its route's port.
+struct PortTurn {
+    /// The coordinate of the port's line, along the turning segment.
+    line: f64,
+    /// Whether the port lies toward larger coordinates across it.
+    toward_larger: bool,
+}
+
+/// The turns `segments[i]` makes onto its route's first and last segments,
+/// the ones a port holds in place.
+fn port_turns(segments: &[Segment], raw: &RawRoute, i: usize) -> [Option<PortTurn>; 2] {
+    let Some(segment) = segments.get(i) else {
+        return [None, None];
+    };
+    let turn = |end: &Segment, port: Point| {
+        let across = port_parallel(port, end.orientation);
+        ((across - segment.perp).abs() > EPS).then_some(PortTurn {
+            line: end.perp,
+            toward_larger: across > segment.perp,
+        })
+    };
+    let last = segments.len() - 1;
+    [
+        (i == 1).then(|| turn(&segments[0], raw.a)).flatten(),
+        (i + 1 == last)
+            .then(|| turn(&segments[last], raw.b))
+            .flatten(),
+    ]
+}
+
+/// A pin annotation's lane that a segment was routed clear of, as a wall
+/// on its near edge.
+struct LaneWall {
+    segment: usize,
+    wall: usize,
+    at: f64,
+    /// Whether the segment lies at smaller coordinates than the wall.
+    below: bool,
+}
+
+impl LaneWall {
+    fn constraint(&self) -> Constraint {
+        let (left, right) = if self.below {
+            (self.segment, self.wall)
+        } else {
+            (self.wall, self.segment)
+        };
+        Constraint {
+            left,
+            right,
+            gap: 0.0,
+        }
+    }
+
+    /// Whether a segment at `position` is past the wall, inside the lane.
+    fn is_passed_by(&self, position: f64) -> bool {
+        if self.below {
+            position > self.at + EPS
+        } else {
+            position < self.at - EPS
+        }
+    }
+}
+
+/// Whether a segment of `orientation` at `perp`, spanning `[lo, hi]`, runs
+/// through `r`.
+fn crosses(perp: f64, lo: f64, hi: f64, orientation: Orientation, r: &Rect) -> bool {
+    let (a, b) = match orientation {
+        Orientation::Horizontal => (Point::new(lo, perp), Point::new(hi, perp)),
+        Orientation::Vertical => (Point::new(perp, lo), Point::new(perp, hi)),
+    };
+    r.blocks_segment(a, b)
 }
 
 /// Two segments sharing a channel, `left` before `right` in its order, and
@@ -486,10 +601,11 @@ mod tests {
             &channels,
             &[raw(), raw()],
             &[],
+            &[],
             Orientation::Horizontal,
             gap,
         );
-        let (y0, y1) = (solved_perp(&out.perps, 0, 1), solved_perp(&out.perps, 1, 1));
+        let (y0, y1) = (solved_perp(&out, 0, 1), solved_perp(&out, 1, 1));
 
         assert!((y1 - y0 - gap).abs() < EPS, "gap was {}", y1 - y0);
         assert!(
@@ -517,10 +633,11 @@ mod tests {
             &channels,
             &[raw(), raw()],
             &[],
+            &[],
             Orientation::Horizontal,
             gap,
         );
-        let (y0, y1) = (solved_perp(&out.perps, 0, 1), solved_perp(&out.perps, 1, 1));
+        let (y0, y1) = (solved_perp(&out, 0, 1), solved_perp(&out, 1, 1));
 
         assert!((y0 - 10.0).abs() < 1e-3, "pinned segment moved to {y0}");
         assert!((y1 - 16.0).abs() < 1e-3, "free segment didn't yield: {y1}");
@@ -548,13 +665,13 @@ mod tests {
             &channels,
             &[raw(), raw()],
             &[above, below],
+            &[],
             Orientation::Horizontal,
             8.0,
         );
 
-        assert_eq!(solved_perp(&out.perps, 0, 1), 10.0);
-        assert_eq!(solved_perp(&out.perps, 1, 1), 10.0);
-        assert_eq!(out.together, [(0, 1)]);
+        assert_eq!(solved_perp(&out, 0, 1), 10.0);
+        assert_eq!(solved_perp(&out, 1, 1), 10.0);
     }
 
     #[test]
@@ -579,13 +696,13 @@ mod tests {
             &channels,
             &[raw(), raw()],
             &[above, below],
+            &[],
             Orientation::Horizontal,
             8.0,
         );
 
-        assert_eq!(solved_perp(&out.perps, 0, 1), 10.0);
-        assert_eq!(solved_perp(&out.perps, 1, 1), 14.0);
-        assert!(out.together.is_empty());
+        assert_eq!(solved_perp(&out, 0, 1), 10.0);
+        assert_eq!(solved_perp(&out, 1, 1), 14.0);
     }
 
     #[test]
@@ -623,11 +740,91 @@ mod tests {
             &channels,
             &[raw(), raw(), raw()],
             &[],
+            &[],
             Orientation::Horizontal,
             gap,
         );
-        let (y0, y2) = (solved_perp(&out.perps, 0, 1), solved_perp(&out.perps, 2, 1));
+        let (y0, y2) = (solved_perp(&out, 0, 1), solved_perp(&out, 2, 1));
 
         assert!((y2 - y0 - gap).abs() < EPS, "gap was {}", y2 - y0);
+    }
+
+    /// Two routes nudged along y = 10, with the lane of a pin annotation
+    /// that ends there and `obstacles` round them.
+    fn nudged_beside_a_lane(obstacles: &[Rect]) -> (f64, f64) {
+        let edge: Edge = (1, 2);
+        let shapes = vec![
+            Some(channel_route(10.0, edge, false)),
+            Some(channel_route(10.0, edge, false)),
+        ];
+        let channels = vec![Channel {
+            orientation: Orientation::Horizontal,
+            order: vec![0, 1],
+            edges: HashSet::from([edge]),
+        }];
+        let lane = Rect::new(40.0, -30.0, 10.0, 40.0);
+        let out = solve_axis(
+            &shapes,
+            &channels,
+            &[raw(), raw()],
+            obstacles,
+            &[lane],
+            Orientation::Horizontal,
+            8.0,
+        );
+        (solved_perp(&out, 0, 1), solved_perp(&out, 1, 1))
+    }
+
+    #[test]
+    fn a_bundle_spreads_away_from_a_pin_annotation() {
+        assert_eq!(nudged_beside_a_lane(&[]), (10.0, 18.0));
+    }
+
+    #[test]
+    fn a_bundle_spreads_over_a_pin_annotation_rather_than_close_up() {
+        // A box right under the line leaves only the annotation's side.
+        let below = Rect::new(-50.0, 10.0, 200.0, 100.0);
+        assert_eq!(nudged_beside_a_lane(&[below]), (2.0, 10.0));
+    }
+
+    /// Two routes that come along one row, y = 0, held there by their
+    /// ports, the first from the right and the second from the left, and
+    /// turn down one column.
+    fn turning_apart(far_rows: [f64; 2]) -> (Vec<Option<Vec<Segment>>>, [RawRoute; 2]) {
+        let route = |from: f64, far: f64| {
+            let segments = [
+                (Orientation::Horizontal, 0.0, true),
+                (Orientation::Vertical, 50.0, false),
+                (Orientation::Horizontal, far, true),
+            ]
+            .map(|(orientation, perp, is_end)| Segment {
+                orientation,
+                perp,
+                edges: vec![(1, 2)],
+                is_end,
+            });
+            let raw = RawRoute {
+                a: Point::new(from, 0.0),
+                b: Point::new(100.0 - from, far),
+                nodes: vec![],
+            };
+            (Some(segments.to_vec()), raw)
+        };
+        let (first, first_raw) = route(100.0, far_rows[0]);
+        let (second, second_raw) = route(0.0, far_rows[1]);
+        (vec![first, second], [first_raw, second_raw])
+    }
+
+    #[test]
+    fn wires_turning_apart_on_one_port_row_stand_so_they_do_not_overlap_on_it() {
+        // Ending on different rows, only the shared one has a say: the
+        // route from the left must turn first.
+        let (shapes, raws) = turning_apart([60.0, 80.0]);
+        assert!(must_swap(&shapes, &raws, [(0, 1), (1, 1)]));
+        assert!(!must_swap(&shapes, &raws, [(1, 1), (0, 1)]));
+        // Crossing over to one row more, the two ends ask for both orders.
+        let (shapes, raws) = turning_apart([60.0, 60.0]);
+        assert!(!must_swap(&shapes, &raws, [(0, 1), (1, 1)]));
+        assert!(!must_swap(&shapes, &raws, [(1, 1), (0, 1)]));
     }
 }

@@ -1057,7 +1057,7 @@ mod tests {
             let connections = placement.connections();
             let pairs: Vec<_> = connections.iter().map(|c| (c.a, c.b)).collect();
             let wires = Router::build(&placement, grid.step())
-                .route_all(&pairs, grid.pitch())
+                .route_all(&pairs, &Connection::net_ids(&connections), grid.pitch())
                 .expect("routes")
                 .wires;
             let colors: Vec<_> = connections.iter().map(|c| c.color).collect();

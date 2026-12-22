@@ -1,13 +1,14 @@
 ---
 id: dag.c2
 title: "Schematic router: two wires can run on top of each other; titles are not obstacles"
-status: open
+status: done
 priority: P1
 created: "2026-11-21T12:23:29.816043246Z"
-updated: "2026-12-22T15:51:52.578882511Z"
+updated: "2026-12-22T16:13:40.639073626Z"
 tags:
   - render
   - schematic
+attempts: 1
 ---
 
 ## Summary

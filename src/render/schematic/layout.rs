@@ -316,6 +316,13 @@ impl PlacedPort {
         Some(pin.bound(self.label_side(), self.pos))
     }
 
+    /// The lane the pin annotation needs clear of wires, on a grid of
+    /// `step`, if the port has one ([`PinAnnotation::lane`]).
+    pub(super) fn pin_lane(&self, step: f64) -> Option<Bounds> {
+        let pin = self.pin.as_ref()?;
+        Some(pin.lane(self.label_side(), self.pos, step))
+    }
+
     /// The tip of the port's routing stub: `step` out the way its wire
     /// leaves it (inward for an inverted enclosure port), past its box's
     /// title row on a north side.
@@ -437,6 +444,17 @@ impl Connection<'_> {
             }
         }
         nets
+    }
+
+    /// The index in [`Self::nets`] of each connection's net.
+    pub(super) fn net_ids(connections: &[Self]) -> Vec<usize> {
+        let mut ids = vec![0; connections.len()];
+        for (net, members) in Self::nets(connections).into_iter().enumerate() {
+            for member in members {
+                ids[member] = net;
+            }
+        }
+        ids
     }
 }
 

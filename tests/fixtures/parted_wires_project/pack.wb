@@ -1,0 +1,43 @@
+// A battery pack: three connectors, so its pin annotations are long.
+
+component Pack {
+    connector hv "HV 1p" {
+        pub port hv "HV" pin 1;
+    }
+    connector bms_signals "Signals 8p" {
+        pub port lock_in  "LOCK IN"  pin 6;
+        pub port lock_out "LOCK OUT" pin 7;
+        pub port sense    "SENSE"    pin 8;
+    }
+    connector power "Power 4p" {
+        pub port b_pos "B+"    pin 1;
+        pub port gnd   "GND"   pins [2, 3, 4];
+        pub port can_h "CAN H" pin 5;
+    }
+
+    master: Bms "Master";
+    wire red        1   [master.b_pos, b_pos];
+    wire black      1   [master.gnd,   gnd];
+    wire white/blue 0.5 [master.can_h, can_h];
+}
+
+component Bms {
+    connector signals "Signals 2p" {
+        pub port b_pos "B+"    pin 1;
+        pub port can_h "CAN H" pin 2;
+    }
+    connector ground "Ground 3p" {
+        pub port gnd "GND" pins [1, 2, 3];
+    }
+}
+
+// A port on the enclosure right under the one it is wired to: a short wire
+// with an annotation at either end, over its whole length.
+view schematic "Short stubs" for Pack {
+    enclosure {
+        b_pos at (-2, south);
+        gnd   at (0, south);
+        can_h at (2, south);
+    }
+    include master at (0, 0) ports { south: b_pos, gnd, can_h; }
+}

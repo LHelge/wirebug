@@ -14,15 +14,19 @@
 //! 3. [`nudge`] separates wires that share a channel (§6): ordering them
 //!    so a bundle fans out without crossing itself, then placing every
 //!    segment via a separation-constraint solver.
+//! 4. [`mend`] reroutes a wire that still runs on top of another net's,
+//!    which nudging cannot part when a port holds one of them to the line.
 //!
 //! Routing is therefore done as a batch ([`Router::route_all`]) so the
 //! nudging pass can see every connector at once.
 
 mod astar;
 mod geometry;
+mod mend;
 mod nudge;
 mod visibility;
 
+use astar::Avoid;
 use geometry::{Dir, Rect};
 use pathfinding::prelude::bfs;
 use visibility::Ovg;
@@ -41,6 +45,7 @@ const BEND_PENALTY: i64 = 100_000_000;
 /// One connector's route through the visibility graph, before nudging:
 /// the two port connection points plus the interior OVG node-id path
 /// (`start_stub` … `goal_stub`).
+#[derive(Clone)]
 pub(super) struct RawRoute {
     pub(super) a: Point,
     pub(super) b: Point,
@@ -58,6 +63,10 @@ pub(super) struct Router {
     /// include order.
     owners: Vec<usize>,
     soft_avoid: Vec<Vec<Point>>,
+    /// The lanes the pin annotations need clear ([`PlacedPort::pin_lane`]):
+    /// soft obstacles, which a wire keeps out of where another way costs no
+    /// more bends.
+    pin_lanes: Vec<Rect>,
     /// How far routes stay clear of component boxes, and the length of
     /// the stub a wire leaves its port by — one grid step.
     clearance: f64,
@@ -72,11 +81,22 @@ impl Router {
 
         // Each port contributes its connection point and its stub (one
         // clearance out along the normal) as interesting points, so the
-        // stub always lands exactly on a grid node.
+        // stub always lands exactly on a grid node; and, with a pin
+        // annotation, the corners of its lane, so there are lines to pass
+        // the text on.
         let mut extra = Vec::new();
+        let mut pin_lanes = Vec::new();
         for port in placement.ports() {
             extra.push(port.pos);
             extra.push(port.stub(clearance));
+            if let Some(lane) = port.pin_lane(clearance) {
+                extra.push(lane.origin);
+                extra.push(Point::new(
+                    lane.origin.x + lane.width,
+                    lane.origin.y + lane.height,
+                ));
+                pin_lanes.push(Rect::from(lane));
+            }
         }
 
         let soft_avoid = placement
@@ -90,6 +110,7 @@ impl Router {
             obstacles,
             owners,
             soft_avoid,
+            pin_lanes,
             clearance,
         }
     }
@@ -146,17 +167,18 @@ impl Router {
     }
 
     /// Route a single connection through the graph, or `None` when it has
-    /// no route.
+    /// no route. `ovg` is the router's own graph or one refined from it.
     fn route_one_avoiding(
         &self,
+        ovg: &Ovg,
         a: &PlacedPort,
         b: &PlacedPort,
-        avoid: &[Vec<Point>],
+        avoid: &Avoid<'_>,
     ) -> Option<RawRoute> {
-        let stub_a = self.ovg.node_at(a.stub(self.clearance))?;
-        let stub_b = self.ovg.node_at(b.stub(self.clearance))?;
+        let stub_a = ovg.node_at(a.stub(self.clearance))?;
+        let stub_b = ovg.node_at(b.stub(self.clearance))?;
         let nodes = astar::find_route_avoiding(
-            &self.ovg,
+            ovg,
             a.pos,
             out_dir(a),
             stub_a,
@@ -164,7 +186,6 @@ impl Router {
             out_dir(b).opposite(),
             stub_b,
             avoid,
-            &self.soft_avoid,
         )?;
 
         Some(RawRoute {
@@ -175,8 +196,10 @@ impl Router {
     }
 
     /// Route every connection, then nudge shared channels apart (paper
-    /// §6). Returns one polyline per input pair, in order, and the pairs
-    /// left on one line for lack of room ([`Routed`]). `gap` is the
+    /// §6), and reroute what still runs on top of another net's wire
+    /// ([`mend`]). Returns one polyline per input pair, in order, and the
+    /// pairs left on one line for lack of room ([`Routed`]). `nets` names
+    /// each pair's net: wires of one may share a line. `gap` is the
     /// minimum spacing between parallel wires in a shared channel — the
     /// port pitch (two grid steps), so a nudged bundle stays grid-aligned
     /// and matches the spacing of the ports it fans out from.
@@ -187,35 +210,58 @@ impl Router {
     pub(super) fn route_all(
         &self,
         pairs: &[(&PlacedPort, &PlacedPort)],
+        nets: &[usize],
         gap: f64,
     ) -> Result<Routed, Unrouted> {
-        let mut raws = Vec::with_capacity(pairs.len());
-        let mut routed = Vec::with_capacity(pairs.len());
+        let mut raws: Vec<RawRoute> = Vec::with_capacity(pairs.len());
+        let mut routed: Vec<Vec<Point>> = Vec::with_capacity(pairs.len());
         for (pair, &(a, b)) in pairs.iter().enumerate() {
             let raw = self
-                .route_one_avoiding(a, b, &routed)
+                .route_one_avoiding(&self.ovg, a, b, &self.avoiding(&routed, &[]))
                 .ok_or(Unrouted { pair })?;
-            routed.push(self.raw_points(&raw));
+            routed.push(raw.points(&self.ovg));
             raws.push(raw);
         }
-        Ok(nudge::run(&self.ovg, &self.obstacles, &raws, gap))
+        let wires = self.nudged(&self.ovg, &raws, gap);
+        Ok(mend::Mend::new(self, pairs, nets, gap).run(raws, wires))
     }
 
-    fn raw_points(&self, raw: &RawRoute) -> Vec<Point> {
-        let mut pts = Vec::with_capacity(raw.nodes.len() + 2);
-        pts.push(raw.a);
-        pts.extend(raw.nodes.iter().map(|&n| self.ovg.position(n)));
-        pts.push(raw.b);
+    /// `raws`, routed on `ovg`, nudged apart.
+    fn nudged(&self, ovg: &Ovg, raws: &[RawRoute], gap: f64) -> Vec<Vec<Point>> {
+        nudge::run(ovg, &self.obstacles, &self.pin_lanes, raws, gap)
+    }
+
+    /// What a route is weighed against: the `routed` wires it may cross,
+    /// those it must not run along (`shunned`), and the drawing's own soft
+    /// guides and pin annotations.
+    fn avoiding<'a>(&'a self, routed: &'a [Vec<Point>], shunned: &'a [Vec<Point>]) -> Avoid<'a> {
+        Avoid {
+            crossing: routed,
+            shunned,
+            guides: &self.soft_avoid,
+            pin_lanes: &self.pin_lanes,
+        }
+    }
+}
+
+impl RawRoute {
+    /// The route's points, on the graph it was found on.
+    fn points(&self, ovg: &Ovg) -> Vec<Point> {
+        let mut pts = Vec::with_capacity(self.nodes.len() + 2);
+        pts.push(self.a);
+        pts.extend(self.nodes.iter().map(|&n| ovg.position(n)));
+        pts.push(self.b);
         pts
     }
 }
 
 /// What [`Router::route_all`] routes: one polyline per input pair, in
-/// order, and the pairs (lower index first) a channel had no room to hold
-/// apart, which run on one line there.
+/// order, and the pairs of different nets (lower index first, in order)
+/// that run on one line for a stretch, or of which one turns on the other's
+/// line, there being no room to part them.
 pub(super) struct Routed {
     pub(super) wires: Vec<Vec<Point>>,
-    pub(super) together: Vec<(usize, usize)>,
+    pub(super) shared: Vec<(usize, usize)>,
 }
 
 /// The connection [`Router::route_all`] found no route for.
@@ -287,7 +333,7 @@ pub(super) fn collapse_collinear(pts: Vec<Point>) -> Vec<Point> {
 mod tests {
     use super::*;
     use crate::render::geometry::Side;
-    use crate::render::schematic::layout::Grid;
+    use crate::render::schematic::layout::{Connection, Grid};
     use crate::render::schematic::tests::{design_from, view_of};
 
     #[test]
@@ -357,7 +403,7 @@ component sys {
         let b = Rect::from(placement.components[1].bounds());
 
         let path = router
-            .route_all(&[(a, c)], step)
+            .route_all(&[(a, c)], &[0], step)
             .expect("routes")
             .wires
             .remove(0);
@@ -385,6 +431,7 @@ component sys {
             obstacles: vec![obstacle],
             owners: vec![0],
             soft_avoid: Vec::new(),
+            pin_lanes: Vec::new(),
             clearance: 10.0,
         };
         let a = PlacedPort {
@@ -408,7 +455,11 @@ component sys {
             lead: 0.0,
         };
 
-        assert!(router.route_one_avoiding(&a, &b, &[]).is_none());
+        assert!(
+            router
+                .route_one_avoiding(&router.ovg, &a, &b, &router.avoiding(&[], &[]))
+                .is_none()
+        );
         // `route_all` names the failing pair by its position.
         let c = PlacedPort {
             port: PortName::from("c"),
@@ -421,7 +472,7 @@ component sys {
             lead: 0.0,
         };
         assert_eq!(
-            router.route_all(&[(&b, &c), (&a, &b)], 10.0).err(),
+            router.route_all(&[(&b, &c), (&a, &b)], &[0, 1], 10.0).err(),
             Some(Unrouted { pair: 1 })
         );
     }
@@ -461,11 +512,16 @@ component sys {
             obstacles: Vec::new(),
             owners: Vec::new(),
             soft_avoid: Vec::new(),
+            pin_lanes: Vec::new(),
             clearance: 10.0,
         };
 
         let wires = router
-            .route_all(&[(&ports[0], &ports[1]), (&ports[2], &ports[3])], 10.0)
+            .route_all(
+                &[(&ports[0], &ports[1]), (&ports[2], &ports[3])],
+                &[0, 1],
+                10.0,
+            )
             .expect("routes")
             .wires;
 
@@ -515,7 +571,7 @@ component sys {
         let connections = placement.connections();
         let pair = (connections[0].a, connections[0].b);
         router
-            .route_all(&[pair], 2.0 * step)
+            .route_all(&[pair], &[0], 2.0 * step)
             .expect("routes")
             .wires
             .remove(0)
@@ -557,7 +613,9 @@ component sys {
         let connections = placement.connections();
         let pairs: Vec<_> = connections.iter().map(|c| (c.a, c.b)).collect();
 
-        let routed = router.route_all(&pairs, grid.pitch()).expect("routes");
+        let routed = router
+            .route_all(&pairs, &Connection::net_ids(&connections), grid.pitch())
+            .expect("routes");
 
         let boxes: Vec<Rect> = placement
             .components
@@ -572,9 +630,9 @@ component sys {
                 "a wire runs through a box: {wire:?}"
             );
         }
-        // Both runs of the rail and the wire share the line between `a`
-        // and `b`: every pair of them is named as left together.
-        assert_eq!(routed.together, [(0, 1), (0, 2), (1, 2)]);
+        // The rail and the wire share the line between `a` and `b`; the
+        // rail's own two runs are one net, so theirs is no fault.
+        assert_eq!(routed.shared, [(0, 2), (1, 2)]);
     }
 
     /// The tie between two equally good routes is settled by geometry, not
@@ -636,7 +694,7 @@ component sys {
         let pair = (connections[0].a, connections[0].b);
 
         let wire = router
-            .route_all(&[pair], grid.pitch())
+            .route_all(&[pair], &[0], grid.pitch())
             .expect("routes")
             .wires
             .remove(0);
