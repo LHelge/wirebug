@@ -2160,6 +2160,36 @@ component sys {
         assert_eq!(moved, [true, true, true, false]);
     }
 
+    #[test]
+    fn a_pin_annotation_keeps_clear_of_a_short_title_of_wide_letters() {
+        // "W" is wider than the flat estimate has a letter, and the turned
+        // text of the middle port stands just beyond that estimate.
+        let design = design_from(
+            r#"
+component sys {
+    w: Winch "W";
+    component Winch {
+        connector supply "Supply" {
+            pub port a "A" pin 1;
+            pub port b "B" pin 2;
+        }
+        connector control "Control" {
+            pub port c "C" pin 1;
+        }
+    }
+}
+"#,
+        );
+        let ports = ["a", "b", "c"].map(|port| (port, Side::North));
+        let winch = placed(&design, "w", &ports);
+        let title = winch.title_bound();
+        assert!(title.width > winch.title_extent().width);
+        for port in &winch.ports {
+            let extent = port.pin_extent().unwrap();
+            assert!(!extent.overlaps(&title), "{}: {extent:?}", port.port);
+        }
+    }
+
     /// A relay drawn three times under titles of very different lengths,
     /// and a controller whose labels are far longer than its title.
     fn titled() -> Design {
