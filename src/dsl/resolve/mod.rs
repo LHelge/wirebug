@@ -28,7 +28,7 @@ use indexmap::IndexMap;
 
 use crate::dsl::ast::{self, Item};
 use crate::dsl::diagnostics::Problem;
-use crate::dsl::ir::{ConnectorName, InstanceName, Pin, PortName, SpliceName, WireEnd};
+use crate::dsl::ir::{CableName, ConnectorName, InstanceName, Pin, PortName, SpliceName, WireEnd};
 use crate::dsl::project::Project;
 use crate::dsl::span::{FileId, Span};
 
@@ -145,6 +145,16 @@ pub struct Resolved<'a> {
     pub project: &'a Project,
 }
 
+impl<'a> DefInfo<'a> {
+    /// The first cable of this definition's body named `name`.
+    fn cable(&self, name: &CableName) -> Option<&'a ast::Cable> {
+        self.ast.members.iter().find_map(|member| match member {
+            ast::Member::Cable(cable) if cable.name.node.as_str() == name.as_str() => Some(cable),
+            _ => None,
+        })
+    }
+}
+
 impl<'a> Resolved<'a> {
     /// Every fragment id of `d`'s merged component, canonical first.
     pub fn fragments(&self, d: DefId) -> Vec<DefId> {
@@ -157,6 +167,14 @@ impl<'a> Resolved<'a> {
         self.fragments(d)
             .into_iter()
             .find_map(|f| self.defs[f].splices.get(name).copied())
+    }
+
+    /// The cable `name` of `d`'s merged component, declared in any of its
+    /// fragments.
+    pub fn cable(&self, d: DefId, name: &CableName) -> Option<&'a ast::Cable> {
+        self.fragments(d)
+            .into_iter()
+            .find_map(|f| self.defs[f].cable(name))
     }
 
     /// The endpoint `ep`, written in definition `d`, names in its merged

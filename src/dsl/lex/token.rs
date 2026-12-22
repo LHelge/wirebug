@@ -32,6 +32,7 @@ pub enum Token {
     View,
     For,
     Include,
+    Exclude,
     Text,
     At,
     Grid,
@@ -77,7 +78,7 @@ pub enum Token {
 
 /// Every keyword with its surface text: the lexer's lookup table and the
 /// keywords' [`Display`](fmt::Display) form, so the two cannot drift.
-pub(super) static KEYWORDS: [(&str, Token); 32] = [
+pub(super) static KEYWORDS: [(&str, Token); 33] = [
     ("use", Token::Use),
     ("from", Token::From),
     ("fragment", Token::Fragment),
@@ -98,6 +99,7 @@ pub(super) static KEYWORDS: [(&str, Token); 32] = [
     ("view", Token::View),
     ("for", Token::For),
     ("include", Token::Include),
+    ("exclude", Token::Exclude),
     ("text", Token::Text),
     ("at", Token::At),
     ("grid", Token::Grid),
@@ -157,6 +159,7 @@ impl Token {
                 | Token::Splice
                 | Token::For
                 | Token::Include
+                | Token::Exclude
                 | Token::Text
                 | Token::At
                 | Token::Grid

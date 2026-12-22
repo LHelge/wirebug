@@ -1,0 +1,5 @@
+[project]
+name = "exclude-project"
+version = "0.1.0"
+description = "Exclude fixture: a harness view that leaves out cores of a cable, a loose wire and a whole cable"
+revision = "fixture"

@@ -1222,6 +1222,8 @@ pub struct View {
     /// or when the authored block lists no ports.
     pub enclosure: Vec<EnclosurePort>,
     pub includes: Vec<Include>,
+    /// What a harness view leaves out by name; empty for other kinds.
+    pub excludes: Vec<Exclude>,
     pub texts: Vec<TextBox>,
 }
 
@@ -1291,6 +1293,60 @@ impl fmt::Display for Include {
             (Some(half), _) => write!(f, "{}.{}", self.instance, half.as_str()),
             (None, Some(connector)) => write!(f, "{}.{connector}", self.instance),
             (None, None) => write!(f, "{}", self.instance),
+        }
+    }
+}
+
+/// What an `exclude` line of a harness view leaves out of its drawing.
+#[derive(Debug, Clone)]
+pub struct Exclude {
+    pub target: ExcludeTarget,
+    /// Where the target is written, for a check over the design.
+    pub span: Span,
+}
+
+/// The conductors an [`Exclude`] names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExcludeTarget {
+    /// Every conductor of one of the subject's cables.
+    Cable(CableName),
+    /// Every conductor, and every shield's drain, that ends on this pin.
+    Pin {
+        instance: InstanceName,
+        port: PortName,
+    },
+}
+
+impl ExcludeTarget {
+    /// Whether this names the conductor of `wire` running between `ends`.
+    pub(crate) fn names(&self, wire: &Wire, ends: [&WireEnd; 2]) -> bool {
+        match self {
+            Self::Cable(cable) => wire.cable.as_ref() == Some(cable),
+            Self::Pin { .. } => ends.iter().any(|end| self.is_pin(end)),
+        }
+    }
+
+    /// Whether this names the pin `end` is on.
+    pub(crate) fn is_pin(&self, end: &WireEnd) -> bool {
+        match (self, end) {
+            (
+                Self::Pin { instance, port },
+                WireEnd::Child {
+                    instance: on,
+                    port: at,
+                },
+            ) => instance == on && port == at,
+            _ => false,
+        }
+    }
+}
+
+/// The target as authored: `cable` or `inst.port`.
+impl fmt::Display for ExcludeTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cable(cable) => write!(f, "{cable}"),
+            Self::Pin { instance, port } => write!(f, "{instance}.{port}"),
         }
     }
 }

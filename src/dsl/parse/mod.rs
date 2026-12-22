@@ -152,6 +152,7 @@ enum ViewItem {
     Grid(Spanned<f64>),
     Enclosure(Spanned<Vec<EnclosurePort>>),
     Include(Include),
+    Exclude(Exclude),
     Text(TextBox),
 }
 
@@ -186,7 +187,7 @@ enum NamedTail {
 enum FileEntry {
     Use(Use),
     Fragment(Fragment),
-    Item(Item),
+    Item(Box<Item>),
 }
 
 /// One member of a `connector_type` body.
@@ -1150,6 +1151,26 @@ where
             span: e.span(),
         });
 
+    // `exclude <cable>;` or `exclude <instance>.<port>;`.
+    let exclude = just(Token::Exclude)
+        .ignore_then(
+            ident
+                .clone()
+                .then(just(Token::Dot).ignore_then(ident.clone()).or_not())
+                .map_with(|(first, port), e| Exclude {
+                    target: match port {
+                        Some(port) => ExcludeTarget::Pin {
+                            instance: first,
+                            port,
+                        },
+                        None => ExcludeTarget::Cable(first),
+                    },
+                    span: e.span(),
+                }),
+        )
+        .then_ignore(just(Token::Semicolon))
+        .boxed();
+
     // `text "<label>" at (<x>, <y>);`, or the deprecated named form
     // `text <name> at (<x>, <y>) "<label>";`, which resolve warns about. The
     // token after `text`, a string or a name, tells the two apart.
@@ -1187,6 +1208,7 @@ where
         grid.map(ViewItem::Grid),
         enclosure_block.map(ViewItem::Enclosure),
         include.map(ViewItem::Include),
+        exclude.map(ViewItem::Exclude),
         text_box.map(ViewItem::Text),
     ));
 
@@ -1199,6 +1221,7 @@ where
             let mut grid = None;
             let mut enclosure = None;
             let mut includes = Vec::new();
+            let mut excludes = Vec::new();
             let mut texts = Vec::new();
             let mut duplicate_items = Vec::new();
             for item in items {
@@ -1212,6 +1235,7 @@ where
                     }
                     ViewItem::Enclosure(block) => enclosure = Some(block.node),
                     ViewItem::Include(inc) => includes.push(inc),
+                    ViewItem::Exclude(exclude) => excludes.push(exclude),
                     ViewItem::Text(text) => texts.push(text),
                 }
             }
@@ -1224,6 +1248,7 @@ where
                 has_enclosure,
                 enclosure: enclosure.unwrap_or_default(),
                 includes,
+                excludes,
                 texts,
                 duplicate_items,
                 span: e.span(),
@@ -1289,7 +1314,7 @@ where
     let file_entry = choice((
         use_decl.map(FileEntry::Use),
         fragment_decl.map(FileEntry::Fragment),
-        item.map(FileEntry::Item),
+        item.map(|item| FileEntry::Item(Box::new(item))),
     ));
 
     // The file reads like a block that ends at the end of input: a broken
@@ -1309,7 +1334,7 @@ where
                 match entry {
                     FileEntry::Use(use_decl) => uses.push(use_decl),
                     FileEntry::Fragment(fragment) => fragments.push(fragment),
-                    FileEntry::Item(item) => items.push(item),
+                    FileEntry::Item(item) => items.push(*item),
                 }
             }
             let span: Span = e.span();
@@ -2473,6 +2498,42 @@ inverter_control = face 47@(1, 0) large 21@(5, 0) 13@(16, 3)
         };
         assert!(v.grid.is_none());
         assert!(v.includes[0].ports.is_empty(), "bare include has no ports");
+    }
+
+    #[test]
+    fn view_excludes_name_a_cable_or_a_pin() {
+        let src = r#"view harness "H" { exclude loom; include a.x1 at (0, 0); exclude a.gnd; }"#;
+        let file = parse_ok(src);
+        let Item::View(v) = &file.items[0] else {
+            panic!("expected view");
+        };
+        let [cable, pin] = v.excludes.as_slice() else {
+            panic!("two excludes: {:?}", v.excludes);
+        };
+        assert!(
+            matches!(&cable.target, ExcludeTarget::Cable(name) if name.node.as_str() == "loom")
+        );
+        assert!(matches!(&pin.target, ExcludeTarget::Pin { .. }));
+        assert_eq!(&src[pin.span.start..pin.span.end], "a.gnd");
+        assert_eq!(v.includes.len(), 1);
+    }
+
+    #[test]
+    fn exclude_is_still_a_name_wherever_a_name_belongs() {
+        let file = parse_ok(
+            r#"component c {
+                pub port exclude "X";
+                exclude: Lamp;
+                cable exclude { wire red 1 [exclude, exclude.exclude]; }
+            }
+            view harness "H" { include exclude.exclude at (0, 0); exclude exclude; exclude exclude.exclude; }
+            view schematic "S" { enclosure { exclude at (west, 1); } }"#,
+        );
+        let Item::View(v) = &file.items[1] else {
+            panic!("expected view");
+        };
+        let targets: Vec<String> = v.excludes.iter().map(|e| e.target.to_string()).collect();
+        assert_eq!(targets, ["exclude", "exclude.exclude"]);
     }
 
     #[test]

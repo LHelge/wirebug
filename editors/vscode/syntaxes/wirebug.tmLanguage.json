@@ -113,8 +113,8 @@
       }
     },
     "include-target": {
-      "comment": "Not `include at (…)`: that is an enclosure port named `include` (see #enclosure-port).",
-      "match": "\\b(include)\\s+(?!at\\s*\\()([a-z_][A-Za-z0-9_]*)(?:\\s*(\\.)\\s*([a-z_][A-Za-z0-9_]*))?",
+      "comment": "The target of an `include` or `exclude`. Not `include at (…)`: that is an enclosure port named `include` (see #enclosure-port).",
+      "match": "\\b(include|exclude)\\s+(?!at\\s*\\()([a-z_][A-Za-z0-9_]*)(?:\\s*(\\.)\\s*([a-z_][A-Za-z0-9_]*))?",
       "captures": {
         "1": { "name": "keyword.other.wirebug" },
         "2": { "name": "variable.other.wirebug" },
@@ -208,7 +208,7 @@
           "name": "storage.modifier.wirebug"
         },
         {
-          "match": "\\b(include|at|grid|pin|pins|face|cavity|layout|rows|cols|numbering|size|ports)\\b",
+          "match": "\\b(include|exclude|at|grid|pin|pins|face|cavity|layout|rows|cols|numbering|size|ports)\\b",
           "name": "keyword.other.wirebug"
         }
       ]

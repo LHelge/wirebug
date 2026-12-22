@@ -78,6 +78,8 @@ struct ComponentEntry {
     inlines: Vec<InlineEntry>,
     /// Splices: bare wire endpoints, like own ports, and harness includes.
     splices: Vec<SpliceEntry>,
+    /// Cables, which a harness view can exclude.
+    cables: Vec<CableEntry>,
     /// Nested component types, visible only inside this component.
     nested: HashMap<String, ComponentKey>,
 }
@@ -98,6 +100,12 @@ struct InlineEntry {
 struct SpliceEntry {
     name: String,
     /// The label, else `splice`, shown as the item's detail.
+    detail: String,
+}
+
+struct CableEntry {
+    name: String,
+    /// The label, else `cable`, shown as the item's detail.
     detail: String,
 }
 
@@ -164,6 +172,17 @@ pub(crate) fn build_index(project: &Project, resolved: &Resolved) -> CompletionI
                     .as_ref()
                     .map_or_else(|| "splice".to_string(), |l| l.node.clone()),
             });
+        }
+        for member in &def.ast.members {
+            if let crate::dsl::ast::Member::Cable(cable) = member {
+                entry.cables.push(CableEntry {
+                    name: cable.name.node.to_string(),
+                    detail: cable
+                        .label
+                        .as_ref()
+                        .map_or_else(|| "cable".to_string(), |l| l.node.clone()),
+                });
+            }
         }
         for &nested in &def.nested {
             entry.nested.insert(
@@ -458,6 +477,18 @@ impl CompletionIndex {
             .unwrap_or_default()
     }
 
+    fn cables(&self, key: ComponentKey) -> Vec<CompletionItem> {
+        self.component(key)
+            .map(|entry| {
+                entry
+                    .cables
+                    .iter()
+                    .map(|c| item(&c.name, CompletionItemKind::VALUE, &c.detail))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn connectors(&self, key: ComponentKey) -> Vec<CompletionItem> {
         self.component(key)
             .map(|entry| {
@@ -659,11 +690,28 @@ impl CompletionIndex {
                         _ => self.instances(subject),
                     }
                 }
+                // `exclude <cable>;` or `exclude <instance>.<port>;`, in a
+                // harness view only.
+                [.., Token::Exclude, instance, Token::Dot] => {
+                    match (self.view_subject(scope, cursor), instance.as_name()) {
+                        (Some(subject), Some(instance)) => self.instance_ports(subject, instance),
+                        _ => Vec::new(),
+                    }
+                }
+                [.., Token::Exclude] if kind.as_deref() == Some("harness") => {
+                    let Some(subject) = self.view_subject(scope, cursor) else {
+                        return Vec::new();
+                    };
+                    let mut items = self.cables(subject);
+                    items.extend(self.instances(subject));
+                    items.extend(self.inlines(subject));
+                    items
+                }
                 // `text "<label>" ‸`: the position follows the label. The
                 // deprecated named form is not offered.
                 [.., Token::Text, Token::Str(_)] => keywords(&["at"]),
                 _ if cursor.at_statement_start() => {
-                    keywords(&["grid", "include", "text", "enclosure"])
+                    keywords(&["grid", "include", "exclude", "text", "enclosure"])
                 }
                 _ => Vec::new(),
             },
@@ -1971,6 +2019,28 @@ mod tests {
             "use Lamp from \"lamp.wb\";\ncomponent Root {\n    cable splice {\n        ‸\n    }\n}\n",
         );
         assert!(labels.contains(&"twisted".to_string()), "{labels:?}");
+    }
+
+    const CABLED: &str = "use Lamp from \"lamp.wb\";\nconnector_type M2 \"M 2p\" { }\ncomponent Root {\n    l: Lamp;\n    inline ic {\n        male: M2;\n        port sig \"SIG\" pin 1;\n    }\n    cable loom \"Loom\" {\n        wire red 1 [l.live, ic.sig];\n    }\n}\n";
+
+    #[test]
+    fn exclude_offers_cables_and_what_has_pins_in_a_harness_view_only() {
+        let at = |kind: &str| {
+            let live = format!("{CABLED}view {kind} \"V\" {{\n    exclude ‸\n}}\n");
+            complete_in(&[LAMP, ("main.wb", CABLED)], &live)
+        };
+        assert_eq!(at("harness"), ["loom", "l", "ic"]);
+        assert!(at("schematic").is_empty());
+    }
+
+    #[test]
+    fn exclude_dot_offers_the_ports_of_an_instance_or_inline() {
+        let at = |name: &str| {
+            let live = format!("{CABLED}view harness \"V\" {{\n    exclude {name}.‸\n}}\n");
+            complete_in(&[LAMP, ("main.wb", CABLED)], &live)
+        };
+        assert_eq!(at("l"), ["anode", "cathode", "live", "neutral"]);
+        assert_eq!(at("ic"), ["sig"]);
     }
 
     #[test]

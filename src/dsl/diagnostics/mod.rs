@@ -426,6 +426,71 @@ pub enum Problem {
         first: SourceSpan,
     },
 
+    /// A harness view excludes the same cable or pin twice.
+    #[error("duplicate exclude `{target}` in view")]
+    #[diagnostic(
+        code(wirebug::duplicate_view_exclude),
+        help("exclude each cable or pin only once")
+    )]
+    DuplicateViewExclude {
+        target: String,
+        #[source_code]
+        src: NamedSource<String>,
+        #[label("excluded again here")]
+        at: SourceSpan,
+        #[label("first excluded here")]
+        first: SourceSpan,
+    },
+
+    /// An `exclude` of one bare name that is no cable of the view's subject.
+    #[error("unknown cable `{name}`")]
+    #[diagnostic(code(wirebug::unknown_cable))]
+    UnknownCable {
+        name: String,
+        #[help]
+        help: String,
+        #[source_code]
+        src: NamedSource<String>,
+        #[label("no such cable")]
+        at: SourceSpan,
+    },
+
+    /// An `exclude` in a view that is no harness view.
+    #[error("`exclude` is not supported in `{kind}` views")]
+    #[diagnostic(
+        code(wirebug::unsupported_view_exclude),
+        help(
+            "remove this `exclude`: only a harness view leaves conductors out by name (a schematic draws the ports its includes list)"
+        )
+    )]
+    UnsupportedViewExclude {
+        kind: String,
+        #[source_code]
+        src: NamedSource<String>,
+        #[label("harness views only")]
+        at: SourceSpan,
+    },
+
+    /// An `exclude` names a cable or pin that exists, but the view would
+    /// draw no conductor and no drain of it anyway. A warning: the drawing is
+    /// what it would be without the line.
+    #[error("`exclude {target}` leaves nothing out of view \"{view}\"")]
+    #[diagnostic(
+        severity(Warning),
+        code(wirebug::unused_exclude),
+        help(
+            "remove it: no conductor of `{target}` runs between two connectors or splices this view includes"
+        )
+    )]
+    UnusedExclude {
+        target: String,
+        view: String,
+        #[source_code]
+        src: NamedSource<String>,
+        #[label("nothing here to leave out")]
+        at: SourceSpan,
+    },
+
     /// Two includes of one view draw boxes that overlap, or, in a
     /// schematic, one stands in the row above the other that its title is
     /// drawn in. Box sizes follow from ports, labels and pin rows in the
@@ -602,8 +667,9 @@ pub enum Problem {
 
     /// A conductor between connectors of two of a component's children that
     /// none of the component's harness views draws: no view includes both
-    /// ends' connectors, so the build drawings miss it. A warning: the
-    /// design is sound, its drawings incomplete.
+    /// ends' connectors, or those that do `exclude` it, so the build
+    /// drawings miss it. A warning: the design is sound, its drawings
+    /// incomplete.
     #[error("{conductor} from `{from}` to `{to}` is in no harness view of `{component}`")]
     #[diagnostic(severity(Warning), code(wirebug::undrawn_conductor))]
     UndrawnConductor {
@@ -614,7 +680,8 @@ pub enum Problem {
         to: String,
         component: String,
         /// The includes that would draw it, or, for an inline connector
-        /// that declares no half, that it must declare one first.
+        /// that declares no half, that it must declare one first; for a
+        /// conductor a view excludes, which `exclude` that is.
         #[help]
         advice: String,
         #[source_code]
@@ -1682,6 +1749,8 @@ impl Problem {
             | Problem::UndeclaredInlineHalf { .. }
             | Problem::EmptyCable { .. }
             | Problem::UnknownConnector { .. }
+            | Problem::UnknownCable { .. }
+            | Problem::UnusedExclude { .. }
             | Problem::NoRoot
             | Problem::UninstantiatedViewSubject { .. }
             | Problem::UnusedImport { .. }
@@ -1706,6 +1775,8 @@ impl Problem {
             | Problem::UnknownPortSide { .. }
             | Problem::DuplicateViewPort { .. }
             | Problem::DuplicateViewInclude { .. }
+            | Problem::DuplicateViewExclude { .. }
+            | Problem::UnsupportedViewExclude { .. }
             | Problem::OverlappingIncludes { .. }
             | Problem::IncludeTooClose { .. }
             | Problem::UnroutableWire { .. }

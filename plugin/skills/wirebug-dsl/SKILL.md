@@ -34,7 +34,7 @@ wirebug serve             # live-reloading preview
 
 **Contextual** words are keywords only where their statement starts and ordinary names elsewhere (`pub port size "SIZE";`, an instance `grid: Sensor;`, an end `ecu.shield`):
 
-`from` `fragment` `shield` `splice` `for` `include` `text` `at` `grid` `enclosure` `ports` `layout` `face` `cavity` `rows` `cols` `numbering` `size`
+`from` `fragment` `shield` `splice` `for` `include` `exclude` `text` `at` `grid` `enclosure` `ports` `layout` `face` `cavity` `rows` `cols` `numbering` `size`
 
 Not keywords at all: view kinds, property keys, `male`/`female`, sides, colors, numbering modes, `large`.
 
@@ -95,9 +95,8 @@ extend Vehicle {
 ```
 
 - The parts merge into one flat namespace: any part's wires and views use names from every part.
-- Top level only (`nested_extend`). The component must be in scope where the file is pulled in (`orphan_fragment`, its help names the `use` to add): a file of only `fragment` lines pulling in further `extend` files needs `use Vehicle from "../main.wb";` (or an `extend` of its own).
+- Top level only (`nested_extend`). The component must be in scope where the file is pulled in (`orphan_fragment`, its help names the `use` to add): a file of only `fragment` lines pulling in further `extend` files needs `use Vehicle from "../main.wb";`.
 - Each part `use`s the types it places. Part data is set once across all parts.
-- `use Vehicle from "systems/traction.wb";`, naming the extended component, is an older spelling of `fragment`; it still works, but write `fragment`.
 
 ## Components
 
@@ -261,10 +260,10 @@ wire black 2.5 "GND" [sp_gnd, bat.neg];
 view <schematic|harness|pinout> "<title>" [for <Component>] { … }
 ```
 
-- Top level; other kinds `unknown_view_kind`. Titles unique per project (`duplicate_view_title`, warning). Body, in any order: at most one `grid: <n>;` and one `enclosure { }` (`duplicate_view_item`), any number of `include`s and `text`s.
+- Top level; other kinds `unknown_view_kind`. Titles unique per project (`duplicate_view_title`, warning). Body, in any order: at most one `grid: <n>;` and one `enclosure { }` (`duplicate_view_item`), any number of `include`s, `exclude`s and `text`s.
 - The **subject** is the component the view documents; every include resolves against it. Without `for` it is the file's single top-level component (in an `extend` file, the extended one); with none or several, `for` is required (`view_subject`). `for` names a top-level component defined or `use`d in the file (`undefined_type`; a connector type `view_subject_not_component`). The subject must be placed in the design (`uninstantiated_view_subject`).
 - `grid:` is drawing units per cell, positive (`invalid_grid`), at least 7.5 in a schematic (`grid_too_fine`). Every position counts grid cells (negative is fine), never pixels.
-- Includes may touch but not overlap (`overlapping_includes`), each target once (`duplicate_view_include`). A drawing spans at most 8192 units per side (`view_too_large`): split it.
+- Includes may touch, not overlap (`overlapping_includes`), each target once (`duplicate_view_include`). At most 8192 units per side (`view_too_large`): split it.
 - Views never list wires: they draw those between what they show.
 
 ### Schematic
@@ -305,9 +304,10 @@ include sp_gnd          at (15, 10);
 include ic_pedal.female at (30, 12);
 ```
 
-- A target is `<instance>.<connector>` (`unknown_connector`), `<inline>.male` or `<inline>.female` (a declared half, `undeclared_inline_half`; one half per inline per view), or a bare splice, drawn as a dot. No `ports` block (`wrong_include_form`) and no sides: a pin table shows only the pins carrying a conductor in the view, oriented toward its cables.
-- A conductor is drawn when both its ends land on included connectors or splices; a cable's run through its box. Ends on connectorless or own ports are not drawn: put a port a harness should show in a `connector`.
-- Once a component has a harness view, every conductor between its children's connectors, or to its splices, must appear in one of them (`undrawn_conductor`, warning). A rail counts per segment (`[a, b, c]` is `a–b`, `b–c`); an inline counts when either half is included.
+- A target is `<instance>.<connector>` (`unknown_connector`), `<inline>.male` or `<inline>.female` (a declared half, `undeclared_inline_half`; one half per inline per view), or a bare splice, drawn as a dot. No `ports` block (`wrong_include_form`) or sides: a pin table shows only pins with a conductor in the view, facing its cables.
+- A conductor is drawn when both its ends land on included connectors or splices; a cable's run through its box. Ends on connectorless or own ports are not drawn: put such a port in a `connector`.
+- `exclude <cable>;` (`unknown_cable`) leaves out a whole cable, `exclude <instance>.<port>;` all that ends on that pin; harness only (`unsupported_view_exclude`), each once (`duplicate_view_exclude`). Leaves nothing out: `unused_exclude` (warning).
+- Once a component has a harness view, every conductor between its children's connectors, or to its splices, must be drawn in one of them (`undrawn_conductor`, warning). A rail counts per segment (`[a, b, c]` is `a–b`, `b–c`); an inline counts when either half is included.
 
 ### Pinout
 
@@ -316,4 +316,4 @@ include hv      at (0, 0);
 include control at (14, 22);
 ```
 
-- A target is a connector of the subject itself (`include control`, not `include inv.control`); no `ports` block. It draws the face from the connector type's layout, seen from the harness side, above a crimp table of each pin's port and conductors. Keep cavity labels short.
+- A target is a connector of the subject itself (`include control`, not `include inv.control`); no `ports` block. It draws the connector type's layout, seen from the harness side, above a crimp table of each pin's port and conductors.

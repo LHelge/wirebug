@@ -15,7 +15,7 @@ use std::path::Path;
 use lsp_types::{Location, Position, Range};
 
 use crate::dsl::ast::{self, Member};
-use crate::dsl::ir::{ConnectorName, InstanceName, PortName, SpliceName};
+use crate::dsl::ir::{CableName, ConnectorName, InstanceName, PortName, SpliceName};
 use crate::dsl::project::{self, Overlay, Project};
 use crate::dsl::resolve::{self, DefId, Resolved};
 use crate::dsl::span::{FileId, Span};
@@ -45,6 +45,7 @@ pub(super) enum Target<'r> {
         facts: &'r resolve::PortFacts<'r>,
     },
     Splice(&'r ast::Splice),
+    Cable(&'r ast::Cable),
     /// A connector designator: a typed connector instance, or an inline
     /// `connector` block.
     Connector(Connector<'r>),
@@ -74,6 +75,7 @@ impl Target<'_> {
             }
             Target::Port { facts, .. } => facts.span,
             Target::Splice(splice) => splice.name.span,
+            Target::Cable(cable) => cable.name.span,
             Target::Connector(Connector::Typed(facts)) => facts.ast.name.span,
             Target::Connector(Connector::Block(conn)) => conn.name.span,
         }
@@ -215,25 +217,15 @@ pub(super) fn find<'r>(
             for ep in endpoints {
                 if let Some(inst) = &ep.instance {
                     if hit(inst.span) {
-                        if let Some(inline) = find_inline(resolved, d, inst.node.as_str()) {
-                            return Some(Target::Inline(inline));
-                        }
-                        return find_instance(resolved, d, inst.node.as_str())
-                            .map(Target::Instance);
+                        return find_placed(resolved, d, inst.node.as_str());
                     }
                     if hit(ep.port.span) {
-                        if let Some(inline) = find_inline(resolved, d, inst.node.as_str()) {
-                            let port = PortName::from(ep.port.node.as_str());
-                            return inline.ports.get_key_value(&port).map(|(name, facts)| {
-                                Target::Port {
-                                    owner: inline.ast.name.node.as_str(),
-                                    name,
-                                    facts,
-                                }
-                            });
-                        }
-                        let t = find_instance(resolved, d, inst.node.as_str())?.type_id?;
-                        return find_port(resolved, t, ep.port.node.as_str());
+                        return find_child_port(
+                            resolved,
+                            d,
+                            inst.node.as_str(),
+                            ep.port.node.as_str(),
+                        );
                     }
                 } else if hit(ep.port.span) {
                     // A bare name is a splice when the component declares
@@ -264,6 +256,27 @@ pub(super) fn find<'r>(
                 return find_port(resolved, subject?, ep.port.node.as_str());
             }
         }
+        for exclude in &view.excludes {
+            match &exclude.target {
+                ast::ExcludeTarget::Cable(cable) if hit(cable.span) => {
+                    return resolved
+                        .cable(subject?, &CableName::from(cable.node.as_str()))
+                        .map(Target::Cable);
+                }
+                ast::ExcludeTarget::Pin { instance, .. } if hit(instance.span) => {
+                    return find_placed(resolved, subject?, instance.node.as_str());
+                }
+                ast::ExcludeTarget::Pin { instance, port } if hit(port.span) => {
+                    return find_child_port(
+                        resolved,
+                        subject?,
+                        instance.node.as_str(),
+                        port.node.as_str(),
+                    );
+                }
+                _ => {}
+            }
+        }
         for inc in &view.includes {
             if hit(inc.instance.span) {
                 let subject = subject?;
@@ -277,11 +290,7 @@ pub(super) fn find<'r>(
                 if let Some(splice) = resolved.splice(subject, &splice) {
                     return Some(Target::Splice(splice));
                 }
-                if let Some(inline) = find_inline(resolved, subject, inc.instance.node.as_str()) {
-                    return Some(Target::Inline(inline));
-                }
-                return find_instance(resolved, subject, inc.instance.node.as_str())
-                    .map(Target::Instance);
+                return find_placed(resolved, subject, inc.instance.node.as_str());
             }
             let inst_type = || {
                 find_instance(resolved, subject?, inc.instance.node.as_str())
@@ -339,6 +348,39 @@ fn find_inline<'r>(
         .fragments(d)
         .into_iter()
         .find_map(|frag| resolved.defs[frag].inlines.get(&name))
+}
+
+/// What `name` places in `d`'s merged component: an inline connector or an
+/// instance (they share a namespace).
+fn find_placed<'r>(resolved: &'r Resolved<'r>, d: DefId, name: &str) -> Option<Target<'r>> {
+    find_inline(resolved, d, name)
+        .map(Target::Inline)
+        .or_else(|| find_instance(resolved, d, name).map(Target::Instance))
+}
+
+/// The port `instance.port` names in `d`'s merged component: an inline
+/// connector's, or one of the instance's type.
+fn find_child_port<'r>(
+    resolved: &'r Resolved<'r>,
+    d: DefId,
+    instance: &str,
+    port: &str,
+) -> Option<Target<'r>> {
+    if let Some(inline) = find_inline(resolved, d, instance) {
+        return inline
+            .ports
+            .get_key_value(&PortName::from(port))
+            .map(|(name, facts)| Target::Port {
+                owner: inline.ast.name.node.as_str(),
+                name,
+                facts,
+            });
+    }
+    find_port(
+        resolved,
+        find_instance(resolved, d, instance)?.type_id?,
+        port,
+    )
 }
 
 /// The port declaration for `name` in `d`'s merged component.
@@ -584,6 +626,24 @@ mod tests {
             target_of(&[LEAF, frag, main], "frag.wb"),
             Some(("main.wb".into(), "l".into()))
         );
+    }
+
+    #[test]
+    fn an_exclude_jumps_to_the_cable_the_instance_or_the_port() {
+        for (line, target) in [
+            ("exclude lo‸om;", ("main.wb", "loom")),
+            ("exclude l‸.a;", ("main.wb", "l")),
+            ("exclude l.a‸;", ("leaf.wb", "a")),
+        ] {
+            let main = format!(
+                "use Leaf from \"leaf.wb\";\ncomponent Root {{\n    l: Leaf;\n    r: Leaf;\n    cable loom {{ wire red 1 [l.a, r.a]; }}\n}}\nview harness \"H\" {{\n    {line}\n}}\n"
+            );
+            assert_eq!(
+                target_of(&[LEAF, ("main.wb", &main)], "main.wb"),
+                Some((target.0.into(), target.1.into())),
+                "{line}"
+            );
+        }
     }
 
     #[test]

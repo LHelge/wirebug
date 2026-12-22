@@ -485,7 +485,9 @@ impl<'d> Landing<'d> {
                         let ends = conductor.segment.ends;
                         landings.push(Self {
                             at,
-                            half: at.drawn_half(design, row.owner, |scope| scope.draws(ends)),
+                            half: at.drawn_half(design, row.owner, |scope| {
+                                scope.draws(conductor.wire, ends)
+                            }),
                             entry: CavityEntry::Conductor(CavityConductor {
                                 owner: row.owner,
                                 cable: row.cable,

@@ -8,7 +8,9 @@ use std::collections::HashMap;
 
 use crate::dsl::ast::{self, Item};
 use crate::dsl::diagnostics::{FirstViewTitle, Problem};
-use crate::dsl::ir::{ConnectorName, InstanceName, PortName, Side, SpliceName, ViewKind};
+use crate::dsl::ir::{
+    CableName, ConnectorName, InstanceName, PortName, Side, SpliceName, ViewKind,
+};
 use crate::dsl::span::{FileId, Span, Spanned};
 
 use super::{ComponentScope, ConnectorTypeScope, DefId, InlineFacts, Resolver, ViewBinding};
@@ -436,6 +438,80 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Check a harness view's `exclude`s against its subject: a bare name is
+    /// one of its cables, `inst.port` a port a wire of it could end on, and
+    /// neither is named twice. Whether one leaves anything out of the
+    /// drawing takes the elaborated design (`render::lint`).
+    fn check_excludes(
+        &self,
+        view: &ast::View,
+        subject: DefId,
+        file: FileId,
+        problems: &mut Vec<Problem>,
+    ) {
+        let mut seen: HashMap<String, Span> = HashMap::new();
+        for exclude in &view.excludes {
+            let target = exclude.target.to_string();
+            if let Some(&first) = seen.get(&target) {
+                problems.push(Problem::DuplicateViewExclude {
+                    target,
+                    src: self.project.source(file),
+                    at: exclude.span.into(),
+                    first: first.into(),
+                });
+                continue;
+            }
+            seen.insert(target, exclude.span);
+            problems.extend(match &exclude.target {
+                ast::ExcludeTarget::Cable(name) => self.check_excluded_cable(subject, name, file),
+                ast::ExcludeTarget::Pin { instance, port } => {
+                    self.check_child_port(subject, instance, port, file)
+                }
+            });
+        }
+    }
+
+    /// An `exclude` of one bare name must name a cable of the subject; the
+    /// help says how to leave out what the name does name instead.
+    fn check_excluded_cable(
+        &self,
+        subject: DefId,
+        name: &Spanned<ast::Ident>,
+        file: FileId,
+    ) -> Option<Problem> {
+        let cable = name.node.as_str();
+        if self
+            .lookup_cable(subject, &CableName::from(cable))
+            .is_some()
+        {
+            return None;
+        }
+        let instance = InstanceName::from(cable);
+        let help = if self
+            .lookup_splice(subject, &SpliceName::from(cable))
+            .is_some()
+        {
+            format!("`{cable}` is a splice: to leave it out, remove its `include`")
+        } else if self.lookup_instance(subject, &instance).is_some()
+            || self.lookup_inline(subject, &instance).is_some()
+        {
+            format!(
+                "to leave out the conductors on one of its pins, write `exclude {cable}.<port>;`"
+            )
+        } else {
+            format!(
+                "`exclude <cable>;` names a cable of `{}`; to leave out a single conductor, name a pin it ends on: `exclude <instance>.<port>;`",
+                self.defs[subject].name
+            )
+        };
+        Some(Problem::UnknownCable {
+            name: cable.to_string(),
+            help,
+            src: self.project.source(file),
+            at: name.span.into(),
+        })
+    }
+
     /// Warn when `view` repeats the title of an earlier view anywhere in the
     /// project. `seen` maps each title to where it was first used.
     fn check_duplicate_title(
@@ -563,6 +639,15 @@ impl<'a> Resolver<'a> {
                         });
                     }
                 }
+                if !view_kind.is_harness() {
+                    problems.extend(view.excludes.iter().map(|exclude| {
+                        Problem::UnsupportedViewExclude {
+                            kind: view_kind.to_string(),
+                            src: self.project.source(FileId(fi)),
+                            at: exclude.span.into(),
+                        }
+                    }));
+                }
                 let subject = self.view_subject(
                     view,
                     FileId(fi),
@@ -578,6 +663,9 @@ impl<'a> Resolver<'a> {
                     self.check_enclosure(view, s, FileId(fi), &mut problems);
                     self.check_duplicate_includes(view, s, FileId(fi), &mut problems);
                     let is_harness = view_kind.is_harness();
+                    if is_harness {
+                        self.check_excludes(view, s, FileId(fi), &mut problems);
+                    }
                     for inc in &view.includes {
                         let name = inc.instance.node.as_str();
                         if self.lookup_splice(s, &SpliceName::from(name)).is_some() {
@@ -699,6 +787,70 @@ mod tests {
             ),
             ["wirebug::duplicate_view_include"]
         );
+    }
+
+    /// Every problem of a component `m` with a cable `c`, a splice `sp`, an
+    /// inline `ic` and two `leaf`s, under a view of `kind` with `body`.
+    fn exclude_view(kind: &str, body: &str) -> Vec<Problem> {
+        problems(&[(
+            "main.wb",
+            &format!(
+                "connector_type M2 \"M 2p\" {{ }}\n\
+                 component leaf {{ connector j {{ pub port a \"A\" pin 1; port b \"B\" pin 2; }} }}\n\
+                 component m {{ l: leaf; r: leaf; splice sp; inline ic {{ male: M2; port s \"S\" pin 1; }}\n\
+                 cable c {{ wire red 1 [l.a, r.a]; }} wire red 1 [l.a, sp]; wire red 1 [sp, ic.s]; }}\n\
+                 view {kind} \"V\" for m {{ {body} }}\n"
+            ),
+        )])
+    }
+
+    #[test]
+    fn a_harness_view_excludes_a_cable_or_a_pin_of_an_instance_or_inline() {
+        let p = exclude_view("harness", "exclude c; exclude l.a; exclude ic.s;");
+        assert!(p.is_empty(), "{:?}", codes(&p));
+    }
+
+    #[test]
+    fn an_exclude_that_names_nothing_is_an_error() {
+        for (body, code) in [
+            ("exclude ghost;", "wirebug::unknown_cable"),
+            ("exclude ghost.a;", "wirebug::unknown_instance"),
+            ("exclude l.ghost;", "wirebug::unknown_port"),
+            ("exclude ic.ghost;", "wirebug::unknown_port"),
+            ("exclude l.b;", "wirebug::private_port"),
+        ] {
+            assert_eq!(codes(&exclude_view("harness", body)), [code], "{body}");
+        }
+    }
+
+    #[test]
+    fn an_exclude_of_a_bare_name_says_how_to_leave_that_out() {
+        use miette::Diagnostic;
+        for (name, advice) in [
+            ("l", "`exclude l.<port>;`"),
+            ("ic", "`exclude ic.<port>;`"),
+            ("sp", "remove its `include`"),
+            ("ghost", "a cable of `m`"),
+        ] {
+            let p = exclude_view("harness", &format!("exclude {name};"));
+            assert_eq!(codes(&p), ["wirebug::unknown_cable"], "{name}");
+            let help = p[0].help().expect("a help").to_string();
+            assert!(help.contains(advice), "{name}: {help}");
+        }
+    }
+
+    #[test]
+    fn the_same_exclude_twice_is_a_duplicate() {
+        let p = exclude_view("harness", "exclude c; exclude l.a; exclude c;");
+        assert_eq!(codes(&p), ["wirebug::duplicate_view_exclude"]);
+    }
+
+    #[test]
+    fn only_a_harness_view_takes_an_exclude() {
+        for kind in ["schematic", "pinout"] {
+            let p = exclude_view(kind, "exclude c;");
+            assert_eq!(codes(&p), ["wirebug::unsupported_view_exclude"], "{kind}");
+        }
     }
 
     #[test]

@@ -1093,6 +1093,7 @@ mod tests {
                     span: Span::new(FileId(0), 0, 0),
                 })
                 .collect(),
+            excludes: Vec::new(),
             texts: Vec::new(),
         }
     }
