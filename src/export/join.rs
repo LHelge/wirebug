@@ -920,6 +920,37 @@ component Pass {
     }
 
     #[test]
+    fn a_loop_through_a_part_is_cut_inside_it_and_joined_outside() {
+        // Whichever way round the car's wires are declared: the walk starts
+        // at the first and runs in its direction.
+        for (outside, joined) in [
+            (
+                "wire red 1 [u.out, wall.p]; wire red 1 [wall.q, u.in];",
+                "Car: Car.u.b.q -> Car.u.a.p via Car.u.out via Car.wall.p via Car.wall.q via Car.u.in",
+            ),
+            (
+                "wire red 1 [u.in, wall.q]; wire red 1 [wall.p, u.out];",
+                "Car: Car.u.a.p -> Car.u.b.q via Car.u.in via Car.wall.q via Car.wall.p via Car.u.out",
+            ),
+        ] {
+            let design = design_with(
+                "component Unit { part: \"U-1\"; pub port in \"IN\"; pub port out \"OUT\"; a: Pass; b: Pass;\n\
+                 wire red 1 [in, a.p]; wire red 1 [a.q, b.p]; wire red 1 [b.q, out]; }",
+                &format!("component Car {{ u: Unit; wall: Pass; {outside} }}\n"),
+            );
+            assert_eq!(
+                rows(&design),
+                [
+                    joined,
+                    "Car.u: Car.u.a.q -> Car.u.b.p",
+                    "Car.u.a: Car.u.a.p -> Car.u.a.q",
+                    "Car.u.b: Car.u.b.p -> Car.u.b.q",
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn the_outermost_wire_governs_and_what_the_others_declare_is_kept_as_differences() {
         let design = design_with(
             "component Loom { pub port feed \"FEED\"; dev: Dev;\n\
