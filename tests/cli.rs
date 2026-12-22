@@ -1004,6 +1004,85 @@ fn check_reports_each_wrong_shield_where_it_is_written() {
     assert!(messages.contains(&"shield lists endpoint `pump.gnd` twice"));
 }
 
+const CONNECTOR_TYPE_ERRORS_ROOT: &str = "tests/fixtures/connector_type_errors_project";
+
+#[test]
+fn check_reports_each_wrong_connector_layout_where_it_is_written() {
+    let output = Command::cargo_bin("wirebug")
+        .expect("binary present")
+        .args(["check", "--format", "json", CONNECTOR_TYPE_ERRORS_ROOT])
+        .assert()
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let problems: Vec<serde_json::Value> =
+        serde_json::from_slice(&output).expect("check prints a JSON array");
+    let source = std::fs::read_to_string(format!(
+        "{CONNECTOR_TYPE_ERRORS_ROOT}/components/connectors.wb"
+    ))
+    .expect("fixture connectors.wb");
+
+    /// A problem as (code, severity, the first line of every label's text:
+    /// the repeat before the first).
+    type Found<'a> = (&'a str, &'a str, Vec<&'a str>);
+    let found: Vec<Found> = problems
+        .iter()
+        .map(|p| {
+            let labels = p["labels"]
+                .as_array()
+                .expect("labels")
+                .iter()
+                .map(|l| {
+                    let offset = l["span"]["offset"].as_u64().expect("offset") as usize;
+                    let length = l["span"]["length"].as_u64().expect("length") as usize;
+                    source[offset..offset + length]
+                        .lines()
+                        .next()
+                        .expect("text")
+                })
+                .collect();
+            (
+                p["code"].as_str().expect("code"),
+                p["severity"].as_str().expect("severity"),
+                labels,
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        found,
+        [
+            ("wirebug::unknown_grid_numbering", "error", vec!["zigzag"]),
+            ("wirebug::unknown_cavity_size", "error", vec!["huge"]),
+            (
+                "wirebug::duplicate_connector_layout",
+                "error",
+                vec!["layout face {", "layout grid {"],
+            ),
+            ("wirebug::unknown_cavity_size", "error", vec!["small"]),
+        ]
+    );
+}
+
+#[test]
+fn render_refuses_an_unknown_grid_numbering_and_names_the_modes() {
+    let tmp = tempdir().expect("tempdir");
+    Command::cargo_bin("wirebug")
+        .expect("binary present")
+        .args([
+            "render",
+            CONNECTOR_TYPE_ERRORS_ROOT,
+            "--out",
+            tmp.path().to_str().unwrap(),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown grid numbering `zigzag`"))
+        .stderr(predicate::str::contains("counter_clockwise"))
+        .stderr(predicate::str::contains("not rendering"));
+}
+
 const SPLICE_ERRORS_ROOT: &str = "tests/fixtures/splice_errors_project";
 
 #[test]

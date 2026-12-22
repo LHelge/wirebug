@@ -731,18 +731,18 @@ where
         .then(block(connector_type_item))
         .map_with(|((name, description), items), e| {
             let mut properties = Vec::new();
-            let mut layout = None;
+            let mut layouts = Vec::new();
             for item in items {
                 match item {
                     ConnectorTypeItem::Property(property) => properties.push(property),
-                    ConnectorTypeItem::Layout(next_layout) => layout = Some(next_layout),
+                    ConnectorTypeItem::Layout(layout) => layouts.push(layout),
                 }
             }
             ConnectorType {
                 name,
                 description,
                 properties,
-                layout,
+                layouts,
                 span: e.span(),
             }
         })
@@ -1531,7 +1531,7 @@ mod tests {
             conn.properties[1].value,
             ConnectorPropertyValue::Number(_)
         ));
-        assert!(conn.layout.is_none());
+        assert!(conn.layouts.is_empty());
     }
 
     #[test]
@@ -1549,7 +1549,7 @@ mod tests {
         let Item::ConnectorType(conn) = &file.items[0] else {
             panic!("expected a connector type");
         };
-        let Some(ConnectorLayout::Grid(layout)) = &conn.layout else {
+        let [ConnectorLayout::Grid(layout)] = conn.layouts.as_slice() else {
             panic!("expected a grid layout");
         };
         assert_eq!(layout.rows.node, 2);
@@ -1573,7 +1573,7 @@ mod tests {
         let Item::ConnectorType(conn) = &file.items[0] else {
             panic!("expected a connector type");
         };
-        let Some(ConnectorLayout::Face(layout)) = &conn.layout else {
+        let [ConnectorLayout::Face(layout)] = conn.layouts.as_slice() else {
             panic!("expected a face layout");
         };
         assert_eq!(layout.cavities.len(), 2);
@@ -1622,7 +1622,7 @@ mod tests {
             };
             summary.push_str(connector.name.node.as_str());
             summary.push_str(" = ");
-            match connector.layout.as_ref().expect("layout") {
+            match connector.layouts.first().expect("layout") {
                 ConnectorLayout::Grid(layout) => {
                     summary.push_str(&format!(
                         "grid {}x{} {:?}\n",

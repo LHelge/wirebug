@@ -13,6 +13,8 @@
 //! - an endpoint repeated within one wire or one shield — an error;
 //! - a second shield in one cable body or one twisted pair, and a shield
 //!   terminated on more than two ends — errors;
+//! - a `connector_type`'s layout (at most one, its numbering and cavity
+//!   sizes known) — errors;
 //! - a cable with no conductors — a warning;
 //! - unused imports and pin assignments outside a connector — warnings,
 //!   which only fail the run under `--strict`.
@@ -24,13 +26,14 @@
 use std::collections::HashMap;
 
 use crate::dsl::ast::{
-    Cable, DefKind, Endpoint, Item, Member, Port, Property, PropertyValue, Quantity, Shield, Wire,
+    Cable, ConnectorLayout, DefKind, Endpoint, Item, Member, Port, Property, PropertyValue,
+    Quantity, Shield, Wire,
 };
 use crate::dsl::diagnostics::{
     EndpointOwner, FirstProperty, Problem, PropertyKind, PropertyOwner, ShieldOwner,
 };
-use crate::dsl::ir::{ColorName, SpliceName, WireEnd};
-use crate::dsl::resolve::{DefId, Resolved};
+use crate::dsl::ir::{CavitySize, ColorName, GridNumbering, SpliceName, WireEnd};
+use crate::dsl::resolve::{ConnectorTypeInfo, DefId, Resolved};
 use crate::dsl::span::{FileId, Span, Spanned};
 
 /// Validate the resolved registry, returning any problems.
@@ -148,6 +151,9 @@ pub fn validate(resolved: &Resolved) -> Vec<Problem> {
     }
     validate_fragment_properties(resolved, &mut problems);
     validate_splice_conductors(resolved, &mut problems);
+    for connector_type in &resolved.connector_types {
+        validate_layouts(connector_type, resolved, &mut problems);
+    }
 
     for (fi, file) in resolved.project.files.iter().enumerate() {
         let fid = FileId(fi);
@@ -260,6 +266,54 @@ fn validate_shields(
             });
         }
         validate_distinct_endpoints(d, EndpointOwner::Shield, &shield.ends, resolved, problems);
+    }
+}
+
+/// The layouts of a connector type: at most one, each with a numbering and
+/// cavity sizes the pinout view can draw. A type is checked once, wherever
+/// it is placed, and also when nothing places it.
+fn validate_layouts(
+    connector_type: &ConnectorTypeInfo,
+    resolved: &Resolved,
+    problems: &mut Vec<Problem>,
+) {
+    let src = || resolved.project.source(connector_type.file);
+    let layouts = &connector_type.ast.layouts;
+    if let [first, rest @ ..] = layouts.as_slice() {
+        for again in rest {
+            problems.push(Problem::DuplicateConnectorLayout {
+                name: connector_type.name.to_string(),
+                src: src(),
+                at: again.span().into(),
+                first: first.span().into(),
+            });
+        }
+    }
+    for layout in layouts {
+        match layout {
+            ConnectorLayout::Grid(grid) => {
+                if let Some(mode) = &grid.numbering
+                    && mode.node.as_str().parse::<GridNumbering>().is_err()
+                {
+                    problems.push(Problem::UnknownGridNumbering {
+                        found: mode.node.as_str().to_string(),
+                        src: src(),
+                        at: mode.span.into(),
+                    });
+                }
+            }
+            ConnectorLayout::Face(face) => {
+                for size in face.cavities.iter().filter_map(|c| c.size.as_ref()) {
+                    if size.node.as_str().parse::<CavitySize>().is_err() {
+                        problems.push(Problem::UnknownCavitySize {
+                            found: size.node.as_str().to_string(),
+                            src: src(),
+                            at: size.span.into(),
+                        });
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -667,6 +721,18 @@ mod tests {
             .collect()
     }
 
+    /// The help of every problem, in report order.
+    fn help_texts(src: &str) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("main.wb"), src).expect("write");
+        let (project, _) = load(&dir.path().join("main.wb"));
+        let project = project.expect("loads");
+        validate(&resolve(&project))
+            .iter()
+            .filter_map(|p| p.help().map(|h| h.to_string()))
+            .collect()
+    }
+
     #[test]
     fn invalid_gauge_points_at_the_number() {
         let labels = labelled_text(
@@ -918,6 +984,74 @@ mod tests {
                 "a twisted pair of cable `can` has more than one shield",
             ]
         );
+    }
+
+    #[test]
+    fn an_unknown_grid_numbering_errors_on_the_mode_and_lists_the_modes() {
+        let src =
+            "connector_type T \"T\" { layout grid { rows: 2; cols: 2; numbering: odd_evn; } }\n";
+        assert_eq!(
+            validate_files(&[("main.wb", src)]),
+            ["wirebug::unknown_grid_numbering"]
+        );
+        assert_eq!(labelled_text(src), ["odd_evn"]);
+        assert_eq!(
+            help_texts(src),
+            [
+                "the numbering is one of `row_major`, `odd_even`, `clockwise` or \
+                 `counter_clockwise`; leave the line out for `row_major`"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_cavity_size_errors_on_the_size_and_names_large() {
+        let src = "connector_type T \"T\" { layout face { \
+                   cavity 1 at (0, 0) size huge; cavity 2 at (2, 0) size Large; } }\n";
+        assert_eq!(
+            validate_files(&[("main.wb", src)]),
+            [
+                "wirebug::unknown_cavity_size",
+                "wirebug::unknown_cavity_size"
+            ]
+        );
+        assert_eq!(labelled_text(src), ["huge", "Large"]);
+        assert!(help_texts(src)[0].starts_with("the only size is `large`"));
+    }
+
+    #[test]
+    fn every_layout_after_the_first_errors_and_points_at_the_first() {
+        let grid = "layout grid { rows: 1; cols: 2; }";
+        let face = "layout face { cavity 1 at (0, 0); }";
+        let src = format!("connector_type T \"T\" {{ {grid} part: \"P\"; {face} {grid} }}\n");
+        assert_eq!(
+            validate_files(&[("main.wb", &src)]),
+            [
+                "wirebug::duplicate_connector_layout",
+                "wirebug::duplicate_connector_layout"
+            ]
+        );
+        assert_eq!(labelled_text(&src), [face, grid, grid, grid]);
+    }
+
+    #[test]
+    fn every_numbering_mode_and_cavity_size_passes() {
+        let mut src = String::from(
+            "connector_type Default \"D\" { layout grid { rows: 2; cols: 2; } }\n\
+             connector_type Face \"F\" { layout face { cavity 1 at (0, 0) size large; cavity 2 at (2, 0); } }\n",
+        );
+        for mode in ["row_major", "odd_even", "clockwise", "counter_clockwise"] {
+            src.push_str(&format!(
+                "connector_type T_{mode} \"T\" {{ layout grid {{ rows: 2; cols: 2; numbering: {mode}; }} }}\n"
+            ));
+        }
+        assert!(validate_files(&[("main.wb", &src)]).is_empty());
+    }
+
+    #[test]
+    fn any_connector_type_key_is_a_free_form_note() {
+        let src = "connector_type T \"T\" { part: \"P\"; plating: \"tin\"; cavities: 6; }\n";
+        assert!(validate_files(&[("main.wb", src)]).is_empty());
     }
 
     #[test]

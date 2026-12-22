@@ -56,9 +56,11 @@ connector_type Dt06_6s "Deutsch DT06-6S" {
 `connector_type <Name> "<description>" { … }` is a top-level item, and
 `use` imports it like a component. The description is required. The body
 holds `key: value;` lines, whose value is a string or a number, and at most
-one [layout](#pinout-layouts). `part` is the housing's part number, shown
-on harness and pinout drawings and in the bill of materials. Any other key is
-accepted, but no drawing, table or bill of materials shows it.
+one [layout](#pinout-layouts) (`duplicate_connector_layout`). `part` is the
+housing's part number, shown on harness and pinout drawings and in the bill
+of materials. Any other key is a free-form note for whoever reads the file
+(`plating: "tin";`): it is accepted unchecked, a misspelled `part` too, and
+no drawing, table or bill of materials shows it.
 
 ### Typed connectors
 
@@ -103,7 +105,7 @@ connector_type Dual12 "Dual row 12p" {
 
 `layout grid { rows: N; cols: N; [numbering: <mode>;] }`, in this order.
 `rows` and `cols` are whole numbers. The numbering says how pin numbers walk
-the grid:
+the grid (any other mode is `unknown_grid_numbering`):
 
 - `row_major` (the default) — left to right along each row, then the next
   row down.
@@ -131,8 +133,9 @@ connector_type InverterControl "Inverter control 6p" {
 
 `layout face { cavity <pin> at (<x>, <y>) [size large]; … }`, at least one
 cavity. Coordinates are slots on the face, `x` to the right and `y` down; a
-cavity fills one slot, and `size large` fills two by two. The drawing starts
-at the first occupied slot, so the face may start anywhere.
+cavity fills one slot, and `size large` fills two by two. `large` is the
+only size (`unknown_cavity_size` otherwise). The drawing starts at the first
+occupied slot, so the face may start anywhere.
 
 A connector type without a layout still works everywhere; its pinout view
 draws the pin table without a face.
