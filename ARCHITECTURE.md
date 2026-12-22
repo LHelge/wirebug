@@ -985,8 +985,10 @@ spine, which only happens when one of its ends lies inside the box
 column — crosses it visibly rather than hiding behind it. The lanes are
 the only avoidance: leads still cross other leads, and stacking only
 pushes down, so a slot can push the boxes below it (and their leads)
-further down. Lanes add their run's ends to the viewBox, so the canvas
-`check` sizes (`viewbox`) grows with them. A loose wire is drawn as one
+further down. Lanes add their run's ends to the viewBox, and every loose
+wire its annotation's box (`LooseWire::annotation_bounds`; it is centred on
+the wire, so at the view's edge it reaches past the connectors), so the
+canvas `check` sizes (`viewbox`) grows with them. A loose wire is drawn as one
 path per layer (`Cubic::chain_d`, class `cable-wire`, in a
 `<g class="cable">`).
 
