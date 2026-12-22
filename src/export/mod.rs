@@ -13,6 +13,7 @@
 //! wire format `wirebug export` prints.
 
 mod bom;
+mod join;
 mod pins;
 mod records;
 mod wires;
@@ -27,6 +28,6 @@ pub use pins::{
 };
 pub use records::{Export, Exported, FORMAT_VERSION, Format, Table};
 pub use wires::{
-    Cable, Conductor, Contact, Copper, Drain, End, PortEnd, Row, RowKind, RowLength, ShieldRun,
-    SpliceEnd, WireList,
+    Cable, Conductor, Contact, Copper, Declaration, DeclaredValue, Difference, Drain, End, PortEnd,
+    Row, RowKind, RowLength, ShieldRun, SpliceEnd, WireList,
 };

@@ -1880,17 +1880,33 @@ component m {
     }
 
     #[test]
+    fn a_conductor_carried_on_past_a_boundary_port_goes_to_the_pin_it_ends_on() {
+        let design = wired_inside(
+            "pub port out \"OUT\";\n\
+             connector x1 \"X\" { port a \"A\" pin 1; }\n\
+             wire red 1 [a, out];",
+            "wire red 1 [dev.out, ecu.p3];",
+        );
+        let table = table_of(&design);
+        assert_eq!(
+            listing(&table),
+            [(Some(1), vec!["RD · 1 · → top.ecu.p3 (x1:3)".to_string()])]
+        );
+    }
+
+    #[test]
     fn a_conductor_leaving_through_a_boundary_port_says_it_leaves_the_component() {
-        // `m`'s own wires: one out through its connectorless port `out`
-        // (the wire-through pattern, carried on by `top`), one to a pin of
-        // its other connector — a real termination on a pin.
+        // `m`'s own wires: one out through its connectorless port `out`,
+        // where two wires of `top` meet it, so which carries it on is not
+        // known; one to a pin of its other connector — a real termination
+        // on a pin.
         let design = wired_inside(
             "pub port out \"OUT\";\n\
              connector x1 \"X\" { port a \"A\" pin 1; port b \"B\" pin 2; }\n\
              connector x2 \"Y\" { pub port c \"C\" pin 1; }\n\
              wire red 1 [a, out];\n\
              wire black 0.5 [b, c];",
-            "wire green 1 [dev.out, ecu.p3];\nwire white 0.5 [dev.c, ecu.p4];",
+            "wire green 1 [dev.out, ecu.p3];\nwire green 1 [dev.out, lamp.p1];\nwire white 0.5 [dev.c, ecu.p4];",
         );
         let table = table_of(&design);
         assert_eq!(

@@ -2,10 +2,14 @@
 //! row per cavity with everything crimped into it — what is read while
 //! crimping a harness.
 
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
 
 use super::WireList;
-use super::wires::{Cable, Conductor, Contact, End, PortEnd, RowKind, ShieldRun, SpliceEnd};
+use super::wires::{
+    Cable, Conductor, Contact, Difference, End, PortEnd, RowKind, ShieldRun, SpliceEnd,
+};
 use crate::dsl::ir::{
     Connector, ConnectorLayout, ConnectorName, ConnectorPropertyValue, ConnectorTypeName, Design,
     Half, HarnessScope, Instance, InstancePath, Pin, Port, Wire, WireEnd,
@@ -357,7 +361,8 @@ impl CavityEntry<'_> {
 /// (`conductor.wire`).
 #[derive(Debug, Clone)]
 pub struct CavityConductor<'d> {
-    /// The instance whose body declares the conductor.
+    /// The instance whose body declares the conductor, as the wire list has
+    /// it ([`Row::owner`](super::Row::owner)).
     pub owner: &'d Instance,
     /// The cable it runs in; `None` for a loose wire.
     pub cable: Option<Cable<'d>>,
@@ -365,6 +370,9 @@ pub struct CavityConductor<'d> {
     pub conductor: Conductor<'d>,
     /// The end across the conductor from this cavity.
     pub far: FarEnd<'d>,
+    /// What the wires joined into the conductor declare otherwise
+    /// ([`Row::differences`](super::Row::differences)).
+    pub differences: Vec<Difference<'d>>,
     pub half: HalfFit,
 }
 
@@ -405,11 +413,12 @@ pub enum HalfFit {
 /// Where a conductor goes from a cavity: the end across it.
 #[derive(Debug, Clone)]
 pub enum FarEnd<'d> {
-    /// A port of a component placed in the conductor's owner, whose
-    /// [`PortEnd::contact`] says which connector pin, or that it is on none.
+    /// A port of a placed component, whose [`PortEnd::contact`] says which
+    /// connector pin, or that it is on none.
     Port(PortEnd<'d>),
-    /// The owner's own port: where the conductor leaves its component, to
-    /// be carried on by a wire of the one it is placed in.
+    /// The own port of the component whose wire ends there
+    /// ([`End::Boundary`]): on no connector, the conductor leaves the
+    /// component and what carries it on is not known.
     Boundary(PortEnd<'d>),
     /// A splice, with what it joins beyond it.
     Splice(FarSplice<'d>),
@@ -417,42 +426,91 @@ pub enum FarEnd<'d> {
     Unresolved(&'d WireEnd),
 }
 
-impl<'d> FarEnd<'d> {
-    /// `end`, the far end of `wire`, a conductor of `design`.
-    fn of(design: &'d Design, wire: &'d Wire, end: End<'d>) -> Self {
-        match end {
-            End::Port(port) => Self::Port(port),
-            End::Boundary(port) => Self::Boundary(port),
-            End::Unresolved(end) => Self::Unresolved(end),
-            End::Splice(splice) => Self::Splice(FarSplice::of(design, wire, splice)),
-        }
-    }
-}
-
 /// A splice a conductor runs to, and every other conductor end its net
 /// joins: through linked splices, in wire order, the conductor's own end
-/// left out.
+/// left out. A joined conductor may run on to a splice of another
+/// component, whose ends then follow.
 #[derive(Debug, Clone)]
 pub struct FarSplice<'d> {
     pub splice: SpliceEnd<'d>,
     pub beyond: Vec<SplicedEnd<'d>>,
 }
 
-impl<'d> FarSplice<'d> {
-    /// `splice`, reached by `wire`.
-    fn of(design: &'d Design, wire: &'d Wire, splice: SpliceEnd<'d>) -> Self {
-        let beyond = splice
-            .owner
-            .splice_net(&splice.splice.name)
-            .ends
-            .into_iter()
-            .filter(|net| !std::ptr::eq(net.wire, wire))
-            .map(|net| SplicedEnd {
-                end: End::of(design, splice.owner, net.end),
-                wire: net.wire,
-            })
+/// The conductors of a wire list, found by the wires they are declared as.
+struct Conductors<'l, 'd> {
+    all: Vec<&'l Conductor<'d>>,
+    /// By the wire's address: wires have no name, and two placements of a
+    /// type hold two wires. Only looked up, never iterated.
+    by_wire: HashMap<*const Wire, usize>,
+}
+
+impl<'l, 'd> Conductors<'l, 'd> {
+    fn of(list: &'l WireList<'d>) -> Self {
+        let all: Vec<&Conductor<'d>> = list.conductors().map(|(_, c)| c).collect();
+        let by_wire = all
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| c.declarations.iter().map(move |d| (d.wire as *const _, i)))
             .collect();
-        Self { splice, beyond }
+        Self { all, by_wire }
+    }
+
+    /// `end`, the far end of `conductor`.
+    fn far(&self, conductor: &Conductor<'d>, end: End<'d>) -> FarEnd<'d> {
+        match end {
+            End::Port(port) => FarEnd::Port(port),
+            End::Boundary(port) => FarEnd::Boundary(port),
+            End::Unresolved(end) => FarEnd::Unresolved(end),
+            End::Splice(splice) => FarEnd::Splice(FarSplice {
+                splice,
+                beyond: self.beyond(conductor, splice),
+            }),
+        }
+    }
+
+    /// Every end the net of `splice` joins but `reached_by`'s own.
+    fn beyond(&self, reached_by: &Conductor<'d>, splice: SpliceEnd<'d>) -> Vec<SplicedEnd<'d>> {
+        let mut ends = Vec::new();
+        let mut listed = vec![reached_by];
+        let mut splices = vec![splice];
+        let mut next = 0;
+        while let Some(&SpliceEnd { owner, splice }) = splices.get(next) {
+            next += 1;
+            for net in owner.splice_net(&splice.name).ends {
+                let Some(conductor) = self
+                    .by_wire
+                    .get(&(net.wire as *const _))
+                    .map(|&i| self.all[i])
+                else {
+                    continue;
+                };
+                if listed.iter().any(|&seen| std::ptr::eq(seen, conductor)) {
+                    continue;
+                }
+                listed.push(conductor);
+                match conductor.across_from_splice(net.wire) {
+                    // A conductor joined through a boundary may end on a
+                    // splice of another component: the net goes on there.
+                    End::Splice(further) => splices.push(further),
+                    end => ends.push(SplicedEnd {
+                        end,
+                        wire: conductor.wire,
+                    }),
+                }
+            }
+        }
+        ends
+    }
+}
+
+impl<'d> Conductor<'d> {
+    /// The end across the conductor from the splice `wire`, one of the
+    /// wires it is declared as, ends on.
+    fn across_from_splice(&self, wire: &Wire) -> End<'d> {
+        let [first, _] = self.landing();
+        let from_first = matches!(self.ends[0], End::Splice(_))
+            && first.is_some_and(|declared| std::ptr::eq(declared.wire, wire));
+        self.ends[usize::from(from_first)]
     }
 }
 
@@ -476,23 +534,31 @@ impl<'d> Landing<'d> {
     /// Every end of `list` that lands on a port, in list order: each
     /// conductor's two ends, then each drain end.
     fn all(design: &'d Design, list: &WireList<'d>) -> Vec<Self> {
+        let conductors = Conductors::of(list);
         let mut landings = Vec::new();
         for row in list {
             match &row.kind {
                 RowKind::Conductor(conductor) => {
-                    for (i, end) in conductor.ends.iter().enumerate() {
-                        let Some(&at) = end.port() else { continue };
-                        let ends = conductor.segment.ends;
+                    let differences = row.differences();
+                    for (i, (end, declared)) in
+                        conductor.ends.iter().zip(conductor.landing()).enumerate()
+                    {
+                        let (Some(&at), Some(declared)) = (end.port(), declared) else {
+                            continue;
+                        };
                         landings.push(Self {
                             at,
-                            half: at.drawn_half(design, row.owner, |scope| {
-                                scope.draws(conductor.wire, ends)
+                            // The views draw a wire as its own component
+                            // declares it, whatever continues it.
+                            half: at.drawn_half(design, declared.owner, |scope| {
+                                scope.draws(declared.wire, declared.segment.ends)
                             }),
                             entry: CavityEntry::Conductor(CavityConductor {
                                 owner: row.owner,
                                 cable: row.cable,
-                                conductor: *conductor,
-                                far: FarEnd::of(design, conductor.wire, conductor.ends[1 - i]),
+                                conductor: conductor.clone(),
+                                far: conductors.far(conductor, conductor.ends[1 - i]),
+                                differences: differences.clone(),
                                 half: HalfFit::Assigned,
                             }),
                         });
@@ -564,6 +630,7 @@ impl<'d> PortEnd<'d> {
 mod tests {
     use super::*;
     use crate::dsl::ir::InstanceName;
+    use crate::export::records::tests::design as checked;
 
     /// A checked design of `main` (its one top-level component is the root)
     /// beside `lib.wb`, which holds the parts it `use`s. Panics on an error;
@@ -924,6 +991,54 @@ component Loom {
                 ("Car.ecu.sense".to_string(), 0.5),
             ]
         );
+    }
+
+    #[test]
+    fn a_conductor_joined_through_a_boundary_lands_in_each_half_of_an_inline_undetermined() {
+        // The car's wire runs from its inline into the pod, past `feed`. A
+        // harness view draws the inline's other conductor, but no view can
+        // draw one that ends on a port on no connector.
+        let lib = format!(
+            "{LIB}component Pod {{ pub port feed \"FEED\"; lamp: Ecu;\n\
+             wire orange 2.5 [feed, lamp.pwr]; }}\n"
+        );
+        let design = checked(
+            &lib,
+            &format!(
+                "{USES}use Pod from \"lib.wb\";\n{INLINE}component Car {{ ecu: Ecu; pod: Pod;\n\
+                 inline ic {{ male: M2; female: F2; port sig \"SIG\" pin 1; }}\n\
+                 wire green 0.5 [ecu.pwr, ic.sig];\n\
+                 wire green 0.5 [ic.sig, pod.feed]; }}\n\
+                 view harness \"ECU side\" {{ include ecu.x1 at (0, 0);\n\
+                   include ic.female at (10, 0); }}\n"
+            ),
+        );
+        let tables = PinTables::from(&design);
+        let listed = |half: Half| -> Vec<(String, HalfFit)> {
+            conductors(cavity(table(&tables, "Car.ic", "ic", Some(half)), 1))
+                .iter()
+                .map(|c| (far(&c.far), c.half))
+                .collect()
+        };
+        let into_the_pod = ("port:Car.pod.lamp.pwr".to_string(), HalfFit::Undetermined);
+        assert_eq!(
+            listed(Half::Female),
+            [
+                ("port:Car.ecu.pwr".to_string(), HalfFit::Assigned),
+                into_the_pod.clone()
+            ]
+        );
+        assert_eq!(listed(Half::Male), [into_the_pod]);
+        // From the lamp's side: the car's colour and gauge, and what the
+        // pod declares instead.
+        let pwr = cavity(table(&tables, "Car.pod.lamp", "x1", None), 1);
+        let [lamp] = conductors(pwr)[..] else {
+            panic!("one conductor");
+        };
+        assert_eq!(far(&lamp.far), "port:Car.ic.sig");
+        assert_eq!(lamp.conductor.wire.gauge, 0.5);
+        assert_eq!(lamp.owner.path, path("Car"));
+        assert_eq!(lamp.differences.len(), 2);
     }
 
     #[test]

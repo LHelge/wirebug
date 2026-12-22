@@ -6,7 +6,7 @@ use std::hash::Hash;
 
 use indexmap::IndexMap;
 
-use super::wires::{Cable, Contact, Copper, End, Row, RowLength, WireList};
+use super::wires::{Cable, Contact, Copper, DeclaredValue, End, Row, RowLength, WireList};
 use super::{Housing, PinTable, PinTables};
 use crate::dsl::ir::{
     Connector, ConnectorTypeName, Design, Half, Instance, PartMeta, Splice, TypeName, WireColor,
@@ -364,7 +364,8 @@ pub struct WireLine<'d> {
     /// The wires' part number, from their `part:`.
     pub part: Option<&'d str>,
     /// Every conductor the line counts, as the wire list's rows: one per
-    /// segment of a rail.
+    /// segment of a rail, and one for a wire and the boundary wires that
+    /// continue it.
     pub rows: Vec<Row<'d>>,
 }
 
@@ -388,7 +389,7 @@ impl<'d> WireLine<'d> {
                     rows: Vec::new(),
                 };
                 let key = (&wire.color, wire.gauge.to_bits(), wire_type, part);
-                (key, line, *row)
+                (key, line, row.clone())
             })
             .collect();
         groups
@@ -403,12 +404,13 @@ impl<'d> WireLine<'d> {
         self.rows.iter().map(|row| row.length).collect()
     }
 
-    /// How many of the conductors are boundary continuations: they end on
-    /// their owner's own port that is on no connector, so they continue a
-    /// conductor the enclosing component wires to that port rather than
-    /// being a second piece of wire. They are counted in the quantity all
-    /// the same; a boundary port on the owner's own connector is a real
-    /// termination and does not make one.
+    /// How many of the conductors end on a component's own port that is on
+    /// no connector, reached from inside it: the wire list could not tell
+    /// what carries them on, since several wires meet at the port or none
+    /// does, so one of them may be a piece of another conductor counted
+    /// here. A wire that continues exactly one other is not among them: the
+    /// two are one row. Neither is one that ends on its component's own
+    /// connector, a real termination.
     pub fn boundary(&self) -> usize {
         self.rows
             .iter()
@@ -416,6 +418,21 @@ impl<'d> WireLine<'d> {
                 row.ends().iter().any(|end| {
                     matches!(end, End::Boundary(port) if port.contact() == Contact::Connectorless)
                 })
+            })
+            .count()
+    }
+
+    /// How many of the conductors are joined from wires that disagree on
+    /// what is bought: a continuation declares another colour, gauge,
+    /// `type`, `part` or length than the line counts it under
+    /// ([`Row::differences`]).
+    pub fn differing(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| {
+                row.differences()
+                    .iter()
+                    .any(|difference| !matches!(difference.value, DeclaredValue::Label(_)))
             })
             .count()
     }
@@ -1051,19 +1068,40 @@ component Pod {
     }
 
     #[test]
-    fn a_wire_line_counts_the_conductors_that_continue_at_a_connectorless_boundary() {
+    fn a_boundary_wire_counts_with_the_wire_it_continues_unless_which_is_not_known() {
         // The pod's `feed` is on no connector: its wire continues the one
         // the car wires to `feed`. Its `x9` port is a real termination.
         let design = bom_of(
-            "component Car { a: Node; b: Node; pod: Pod;\n\
-             wire red 1 [a.a, pod.feed];\n\
-             wire red 1 [b.a, pod.out]; }\n",
+            "component Car { a: Node; b: Node; pod: Pod; two: Pod;\n\
+             wire red 1 [a.a, pod.feed] { length: 2m; }\n\
+             wire red 1 [b.a, pod.out];\n\
+             wire red 1 [a.b, two.feed];\n\
+             wire red 1 [b.b, two.feed]; }\n",
         );
         let bom = Bom::from(&design);
         let lines: Vec<_> = wires(&bom)
             .iter()
             .map(|line| (line.color.code(), line.rows.len(), line.boundary()))
             .collect();
-        assert_eq!(lines, [("RD".to_string(), 3, 1), ("BK".to_string(), 1, 0)]);
+        // The second pod's `feed` takes two wires: three conductors, and the
+        // pod's is flagged.
+        assert_eq!(lines, [("RD".to_string(), 5, 1), ("BK".to_string(), 2, 0)]);
+    }
+
+    #[test]
+    fn a_line_says_how_many_conductors_are_declared_otherwise_inside() {
+        let design = bom_of(
+            "component Car { a: Node; b: Node; same: Pod; other: Pod; labelled: Pod;\n\
+             wire red 1 [a.a, same.feed];\n\
+             wire red 2.5 [a.b, other.feed];\n\
+             wire red 1 \"FEED\" [b.a, labelled.feed]; }\n",
+        );
+        let bom = Bom::from(&design);
+        let lines: Vec<_> = wires(&bom)
+            .iter()
+            .map(|line| (line.gauge, line.rows.len(), line.differing()))
+            .collect();
+        // Bought as the car declares it, whatever the pod says.
+        assert_eq!(lines, [(1.0, 2, 0), (2.5, 1, 1), (0.5, 3, 0)]);
     }
 }

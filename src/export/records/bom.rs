@@ -47,14 +47,17 @@ struct LineRecord {
     /// For a cable or a wire: how many of `quantity` have no length, so
     /// are not in `total_length_m`.
     unmeasured: Option<usize>,
-    /// For a wire: how many of `quantity` end on the owning component's
-    /// own connectorless port, continuing a conductor the enclosing
-    /// component wires to it ([`WireLine::boundary`](crate::export::WireLine::boundary)).
+    /// For a wire: how many of `quantity` end on their component's own
+    /// connectorless port, where what carries them on is not known ([`WireLine::boundary`](crate::export::WireLine::boundary)).
     boundary: Option<usize>,
     /// The placements `quantity` counts, as full paths: empty for a wire,
     /// whose conductors are the wire list's rows.
     #[serde(rename = "where")]
     placements: Vec<String>,
+    /// For a wire: how many of `quantity` are joined from wires that
+    /// disagree on what the line buys
+    /// ([`WireLine::differing`](crate::export::WireLine::differing)).
+    differing: Option<usize>,
 }
 
 impl From<&Line<'_>> for LineRecord {
@@ -88,6 +91,7 @@ impl From<&Line<'_>> for LineRecord {
                 color_code: Some(l.color.code()),
                 gauge_mm2: Some(l.gauge),
                 boundary: Some(l.boundary()),
+                differing: Some(l.differing()),
                 ..base
             },
             Line::Component(l) => Self {
@@ -129,6 +133,7 @@ impl Sheet for BomSheet {
         "unmeasured",
         "boundary",
         "where",
+        "differing",
     ];
 
     fn csv_rows(&self) -> Vec<Vec<String>> {
@@ -152,6 +157,7 @@ impl Sheet for BomSheet {
                     field(line.unmeasured),
                     field(line.boundary),
                     line.placements.join(";"),
+                    field(line.differing),
                 ]
             })
             .collect()

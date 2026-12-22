@@ -1,0 +1,63 @@
+// Components whose ports are on no connector: a wire of their own goes on
+// from each to a device inside.
+
+use Ecu  from "parts.wb";
+use Fuse from "parts.wb";
+use Lamp from "parts.wb";
+
+component FuseBox {
+    pub port fan       "FAN";
+    pub port accessory "ACC";
+    pub port spare     "SPARE";
+
+    f_fan:   Fuse "Fan fuse";
+    f_acc:   Fuse "Accessory fuse";
+    f_spare: Fuse "Spare fuse";
+
+    wire red 4 [f_fan.out,   fan] { part: "W-RD-4"; }
+    wire red 1 [f_acc.out,   accessory];
+    wire red 1 [f_spare.out, spare];
+}
+
+component Corner {
+    pub port feed "FEED";
+    pod: LampPod "Lamp pod";
+
+    wire yellow 0.75 [feed, pod.feed];
+}
+
+component LampPod {
+    pub port feed "FEED";
+    lamp: Lamp "Lamp";
+
+    wire yellow 0.75 [feed, lamp.pos] { length: 20cm; }
+}
+
+// A wire straight through, from one side of the wall to the other.
+component Bulkhead {
+    pub port engine "ENGINE BAY";
+    pub port cabin  "CABIN";
+
+    wire violet 0.5 [engine, cabin];
+}
+
+component NodeBox {
+    pub port pwr   "12V";
+    pub port gnd   "GND";
+    pub port can_h "CAN H";
+    pub port can_l "CAN L";
+    pub port hvil  "HVIL";
+
+    ecu:  Ecu  "Node";
+    lamp: Lamp "Status lamp";
+    splice sp_box "Box ground";
+
+    wire red        1   [pwr,   ecu.pwr];
+    wire white/blue 0.5 [can_h, ecu.can_h];
+    wire white      0.5 [can_l, ecu.can_l];
+    wire violet     0.5 [hvil,  ecu.hvil_out];
+
+    wire black 1 [gnd,    sp_box];
+    wire black 1 [sp_box, ecu.gnd];
+    wire black 1 [sp_box, lamp.pos];
+}

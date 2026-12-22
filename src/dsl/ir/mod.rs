@@ -1213,8 +1213,9 @@ impl Wire {
     /// The wire's two-ended runs, chain-decomposed in the order its ends are
     /// written: `[a, b, c]` is `a–b`, then `b–c`. A two-ended wire is one
     /// segment. This is the one decomposition of a multi-endpoint rail:
-    /// both renderers draw these segments and a wire list counts them, so
-    /// each is one physical conductor everywhere.
+    /// both renderers draw these segments and a wire list counts them, each
+    /// one conductor of the component (the list joins one that only carries
+    /// on another component's through a boundary port).
     pub fn segments(&self) -> impl Iterator<Item = WireSegment<'_>> {
         self.endpoints
             .windows(2)

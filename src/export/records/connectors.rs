@@ -4,6 +4,7 @@
 use serde::Serialize;
 
 use super::ends::EndRecord;
+use super::joined::{self, DifferenceRecord};
 use super::wires::Screens;
 use super::{Sheet, Table, field, pair_number, pin_list};
 use crate::dsl::ir::{Pin, Port};
@@ -104,6 +105,8 @@ struct ConductorEntry {
     far: EndRecord,
     /// For a far end on a splice, every other end its net joins.
     beyond: Vec<EndRecord>,
+    /// What the wires joined into the conductor declare otherwise.
+    differences: Vec<DifferenceRecord>,
 }
 
 /// A screen's drain in a cavity.
@@ -211,6 +214,7 @@ impl EntryRecord {
                     gauge_mm2: wire.gauge,
                     far: EndRecord::from(&c.far),
                     beyond,
+                    differences: DifferenceRecord::all(&c.differences),
                 })
             }
             CavityEntry::Drain(d) => {
@@ -251,6 +255,7 @@ impl EntryRecord {
                         .collect::<Vec<_>>()
                         .join(";"),
                 );
+                row.push(joined::list(&c.differences));
             }
             Self::Drain(d) => {
                 row.push("drain".to_string());
@@ -263,7 +268,8 @@ impl EntryRecord {
                 // A drain has no colour, code or gauge of its own.
                 row.extend(std::iter::repeat_n(String::new(), 3));
                 row.extend(EndRecord::fields(d.far.as_ref()));
-                row.push(String::new());
+                // Nothing beyond it, and nothing joined to it.
+                row.extend(std::iter::repeat_n(String::new(), 2));
             }
         }
         row
@@ -279,8 +285,8 @@ impl EntryRecord {
 
 /// The columns before an entry's: which connector, which cavity.
 const LEAD_COLUMNS: usize = 10;
-/// The columns of an entry, from `entry` to `beyond`.
-const ENTRY_COLUMNS: usize = 19;
+/// The columns of an entry, from `entry` to `differences`.
+const ENTRY_COLUMNS: usize = 20;
 
 impl Sheet for ConnectorSheet {
     const TABLE: Table = Table::Connectors;
@@ -314,6 +320,7 @@ impl Sheet for ConnectorSheet {
         "far_port_label",
         "far_splice",
         "beyond",
+        "differences",
     ];
 
     /// One row per entry of each cavity, then of each port without a pin;

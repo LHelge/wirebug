@@ -24,6 +24,7 @@ use crate::error::{Error, Result};
 mod bom;
 mod connectors;
 mod ends;
+mod joined;
 mod wires;
 
 use bom::BomSheet;
@@ -33,7 +34,12 @@ use wires::WireSheet;
 /// The version of the export wire format, carried by every JSON document
 /// as `format_version`. Raised when a column or field changes name, place
 /// or meaning, so tooling can tell.
-pub const FORMAT_VERSION: u32 = 1;
+///
+/// Version 2 joins a boundary wire and the conductor it continues into one
+/// row: `owner`, the ends and the lengths of the wire list, the far ends of
+/// the pin tables and a wire line's `quantity` and `boundary` of the bill of
+/// materials mean the joined conductor.
+pub const FORMAT_VERSION: u32 = 2;
 
 /// A build table `wirebug export` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

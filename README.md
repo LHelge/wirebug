@@ -358,24 +358,33 @@ Each table is a subcommand and takes the project like `check` and `render` do (a
 
 Values are written as they are — no byte-order mark, no escaping of text that looks like a formula — so a table's CSV holds exactly what its JSON holds. Opened by double-click, Excel misreads three things: it decodes the text in the local codepage instead of UTF-8 (so `Ω`, `µ` and `å` come out garbled), it turns a part number such as `0430250400` into a number without its leading zeros, and it takes a label such as `+12V`, `=GND` or `-BATT` for a formula (`#NAME?`). Import the file instead, through **Data › From Text/CSV**, choosing UTF-8 (65001) as the file origin and the Text type for the columns that hold names, labels and part numbers.
 
+**One conductor through a boundary is one row.** A component passes a port on no connector through with a wire of its own (`wire orange 50 [hv_pos, pack.hv_pos];`), and that wire continues the one the enclosing component declares to the port. The tables join the two, at every level of nesting, and list one conductor between its real ends:
+
+- **Its data comes from the outermost wire**: colour, gauge, label, `type`, `part`, cable and length are those of the wire declared in the outermost component, never a mix. A length declared there is taken as the whole conductor's, end to end; when it declares none the conductor has none, even if a wire inside sets one.
+- **Nothing is dropped silently**: what the joined wires declare otherwise is in the row's `differences` column (`Vehicle.fuses gauge_mm2=4`), and the BOM counts such conductors in `differing`. A continuation that leaves a label, `type`, `part` or length out differs in nothing.
+- **A wire straight through a component**, from one such port to another, joins the wires on either side when both are loose, two-ended and alike in colour, gauge, `type` and `part`: the first one declared gives the data, and the length is the sum of the two, or none unless both have one.
+- **What would be a guess is not joined**: a port where several wires end on one side (or a cable screen's drain lands), a wire straight through between unlike ones, a cable inside the component (its conductors are bought with it), or wires that run in a ring. The rows then stay as declared, the inner one ending on the port with kind `boundary`. So does a wire to a port nothing outside is wired to.
+
+A port on a connector of the component's own is a termination, where a conductor ends.
+
 An end, in either table, is eight columns after its prefix (`from`, `to`, `far`):
 
 | Column | Holds |
 |---|---|
 | `from` | the full path of what the end lands on |
-| `from_kind` | `port` (a port of a placed component, inline connectors included), `boundary` (the owner's own port, where the conductor leaves its component), `splice`, or `unresolved` (never in a project that checks) |
-| `from_instance` | the instance the port is on, or the splice's owner |
+| `from_kind` | `port` (a port of a placed component, inline connectors included), `boundary` (the own port of the component whose wire ends there, reached from inside: a pin of its connector, or, on no connector, where the conductor leaves the component and what carries it on is not known), `splice`, or `unresolved` (never in a project that checks) |
+| `from_instance` | the instance the port is on, or the instance whose component declares the splice |
 | `from_connector` | the connector designator (an inline connector's name); empty for a connectorless port |
 | `from_pins` | the pins the port occupies (`2;3` for a ganged port); empty when it has no pin |
 | `from_port`, `from_port_label` | the port's name and label |
 | `from_splice` | the splice's name |
 
-**`wirebug export wires`** — one row per physical conductor (each segment of a multi-endpoint wire: a rail of four ends is three rows) and one per cable screen, in source order:
+**`wirebug export wires`** — one row per physical conductor (each segment of a multi-endpoint wire: a rail of four ends is three rows; a wire and the boundary wires that continue it: one row, where the outermost is declared) and one per cable screen, in source order:
 
 | Column | Holds |
 |---|---|
 | `kind` | `conductor` or `shield` |
-| `owner` | the instance whose component body declares the wire |
+| `owner` | the instance whose component body declares the wire; of a joined conductor's, the outermost |
 | `cable`, `cable_label`, `cable_type`, `cable_length_m` | the cable it runs in, empty for a loose wire; repeated on each conductor and screen row of the cable, so summing `cable_length_m` counts a cable once per row; the BOM counts each cable once |
 | `twisted_pair` | the twisted pair it is in (for a screen, the pair it screens) |
 | `screens` | for a screen: `cable` (the overall screen) or `pair` |
@@ -384,8 +393,11 @@ An end, in either table, is eight columns after its prefix (`from`, `to`, `far`)
 | `gauge_mm2` | the cross-section |
 | `type`, `part` | the wire's insulation type and part number |
 | `from…`, `to…` | its two ends, as above; for a screen, the pins its drain lands on (none, one or two) |
-| `length_m` | the length this row adds to a total: its own (or its cable's), or a rail's whole length on the rail's first segment only; empty on a screen, which is cut with its cable |
+| `length_m` | the length this row adds to a total: its own (or its cable's), or a rail's whole length on the first of its segments that has a row of its own; empty on a screen, which is cut with its cable |
 | `rail_length_m`, `rail_segment` | on each segment of a wire with more than two ends: the whole rail's length, and the segment's place in it, from 1 |
+| `through` | the boundary ports the conductor is joined through, from `from` to `to`, as full paths (`Vehicle.fuses.fan`); empty for a conductor one wire declares |
+| `joined_owners` | the instances whose bodies declare the other wires joined into it, in the same order |
+| `differences` | what those wires declare that the row does not say, each as `<instance> <column>=<value>` (`Vehicle.fuses gauge_mm2=4`); in JSON a list of `owner`, `column` and `value`. A length on one of two wires joined straight through a component is here too when the other has none |
 
 A `length` on a wire with more than two ends is the length of the whole rail, so summing `length_m` gives the copper to cut, each rail counted once.
 
@@ -404,8 +416,9 @@ A `length` on a wire with more than two ends is the length of the whole rail, so
 | `owner` | the instance whose body declares the conductor |
 | `cable`, `twisted_pair`, `screens` | its cable and pair; for a drain, what the screen screens |
 | `label`, `color`, `color_code`, `gauge_mm2` | the conductor's (a drain's: its screen's label only) |
-| `far…` | the end across the conductor, as above (a drain's other end, when it is grounded at both) |
-| `beyond` | when `far` is a splice: every other end the splice joins, through linked splices, as full paths |
+| `far…` | the end across the conductor, as above: where it really ends, past any boundary it is joined through (a drain's other end, when it is grounded at both) |
+| `beyond` | when `far` is a splice: every other end the splice joins, through linked splices, as full paths; a splice inside another component is followed when a joined conductor runs to it |
+| `differences` | as in the wire list: what the wires joined into the conductor declare otherwise |
 
 **`wirebug export bom`** — the bill of materials: one row per thing to buy, with how many of it the design uses. Quantities are **per placement**: a component type placed six times counts six, and its connectors, cables and wires count six times over. Rows come by kind — housings, cables, loose wire, components, splices — and within a kind in the order the design first uses each. An item without a part number is never dropped: it is a row with `specified` `false`, counted like any other.
 
@@ -413,7 +426,7 @@ A `length` on a wire with more than two ends is the length of the whole rail, so
 |---|---|---|---|
 | `housing` | connector-type part number (its `part:`); housings without one, per connector type; connector blocks that name no type, per description (an inline connector's half it does not declare, per the inline's label); with no description either, all in one row | housings: each connector of each placed instance, and **two** per inline connector, its male and female half — a half it does not declare is still a housing to buy, listed unspecified | it has a `part` |
 | `cable` | cable `type`; cables without one, in one row | cables | it has a `type` (a cable body takes no `part`) |
-| `wire` | loose wire — conductors in no cable — of one colour and gauge, and one `type` and one `part` where the wires set them, so two part numbers of one colour and gauge are two rows | conductors, each segment of a multi-endpoint wire one | it has a `part` |
+| `wire` | loose wire — conductors in no cable — of one colour and gauge, and one `type` and one `part` where the wires set them, so two part numbers of one colour and gauge are two rows | conductors, as the wire list's rows: each segment of a multi-endpoint wire one, and a wire with the boundary wires that continue it one | it has a `part` |
 | `component` | part number (`part:`); each type without one is a row of its own, its other part data still shown | placements | it has a `part` |
 | `splice` | part (`part:`); splices without one, per label (their name when unlabelled) | splices | it has a `part` |
 
@@ -429,24 +442,29 @@ A `length` on a wire with more than two ends is the length of the whole rail, so
 | `quantity` | how many, as above |
 | `total_length_m` | on a cable or wire row: the summed length of those that have one — a cable row the cables' own `length`, not their conductors'; a wire row each rail's length once — empty when none has |
 | `unmeasured` | on a cable or wire row: how many of `quantity` have no length, so are not in `total_length_m`; the total is complete only when this is `0` |
-| `boundary` | on a wire row: how many of `quantity` end on the owning component's own port that is on no connector. Such a conductor continues a wire the enclosing component declares to that port (the wire-through pattern), so it is not a second piece of wire to order; it is still counted in `quantity`. A design whose components have connectors on their boundaries has none |
+| `boundary` | on a wire row: how many of `quantity` end on their component's own port that is on no connector, because the wire list could not tell what carries them on: several wires meet at the port, so one may be a piece of another conductor counted here, or nothing outside is wired to it. Look at these before ordering; the wire list has them as rows with a `boundary` end and no connector |
 | `where` | the placements `quantity` counts, as full paths: `Vehicle.ecu.x1`, `Vehicle.ic.male` (an inline connector's half, declared or not), `Vehicle.can`, `Vehicle.front.lamp`, `Vehicle.sp_gnd`; empty on a wire row, whose conductors are the wire list's rows |
+| `differing` | on a wire row: how many of `quantity` are joined from wires that disagree on what is bought (colour, gauge, `type`, `part` or length): they are counted as the outermost wire says, and the wire list's `differences` has the rest |
 
-What it does not count: connector contacts, terminals and seals (the model does not hold them); a cable's screen, which is part of the cable; a cable's conductors as wire (they come with the cable; their own `type` and `part` are in the wire list). The root component is the design itself and is not a row, and neither are inline connectors (their halves are housings) nor **assemblies** without a part number — a component that places others and has no port of its own — whose parts are listed instead. An assembly **with** a part number is listed, and so are its parts: the BOM cannot know whether a numbered assembly is bought complete, so when it is, its parts are not to be ordered again. A component that places others but has ports of its own may be a part or a sub-assembly; the model cannot tell, so it is listed, and so are the wires in its body. A connector is one housing: the model holds one connector per mating, of the type it names.
+What it does not count: connector contacts, terminals and seals (the model does not hold them); a cable's screen, which is part of the cable; a cable's conductors as wire (they come with the cable; their own `type` and `part` are in the wire list). The root component is the design itself and is not a row, and neither are inline connectors (their halves are housings) nor **assemblies** without a part number — a component that places others and has no port of its own — whose parts are listed instead. An assembly **with** a part number is listed, and so are its parts: the BOM cannot know whether a numbered assembly is bought complete, so when it is, its parts are not to be ordered again. A component that places others but has ports of its own may be a part or a sub-assembly; the model cannot tell, so it is listed (with `specified` `false` when it has no part number), and so are the wires in its body.
+
+**A sub-assembly bought complete is not marked as such.** The language has no way to say that a component arrives built, so the BOM always lists what is inside one: a battery module bought as a unit is a row, and its internal wires, connectors and parts are counted beside it, once per placement. When you order such a unit, leave out what is inside it; the wire list's `owner` and the `where` column, which start with the unit's path, say which those are. Describing a bought unit as a component with ports and part data and nothing inside keeps its internals out of every table.
+
+A connector is one housing: the model holds one connector per mating, of the type it names.
 
 **JSON** (`--format json`) carries the same data, structured: ends as objects with a `pins` array, a splice's `beyond` as an array of ends, the pin tables nested as `connectors`, each with its `housing`, its `cavities` (each with its `entries`) and its `unpinned` ports, and the bill of materials as `lines`, each with every column as a field (`null` where the CSV is empty, `specified` a boolean, `where` an array). Every document has the same top level:
 
 ```json
 {
   "table": "wires",
-  "format_version": 1,
+  "format_version": 2,
   "project": { "name": "…", "version": "…", "revision": "…", "…": "…" },
   "generator": "wirebug v0.1.0",
   "rows": [ … ]
 }
 ```
 
-(`"connectors": [ … ]` for the pin tables, `"lines": [ … ]` for the bill of materials.) `format_version` is raised when a column or field changes name, place or meaning; new ones may be added without raising it.
+(`"connectors": [ … ]` for the pin tables, `"lines": [ … ]` for the bill of materials.) `format_version` is raised when a column or field changes name, place or meaning; new ones may be added without raising it. Version 2 joins a wire and the boundary wires that continue it into one row, where version 1 listed and counted each.
 
 ## Design principles
 

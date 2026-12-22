@@ -1,0 +1,53 @@
+// Conductors that go through component boundaries: a wire of the vehicle's
+// and the wire a component continues it with are one conductor in the
+// exports. The lamp is two components down, placed twice; the fan's wire is
+// declared thinner outside its fuse box than inside; the interlock goes
+// straight through the bulkhead, between two wires with a length each; the
+// CAN cable's conductors go on as loose wires inside the node box; and the
+// ground wires of the node box meet the vehicle's splice at a splice of
+// their own. The fuse box's `accessory` port takes two of the vehicle's
+// wires, so none of them continues the fuse box's, and nothing is wired to
+// its `spare` port.
+
+use Ecu      from "components/parts.wb";
+use Fan      from "components/parts.wb";
+use FuseBox  from "components/boxes.wb";
+use NodeBox  from "components/boxes.wb";
+use Bulkhead from "components/boxes.wb";
+use Corner   from "components/boxes.wb";
+
+component Vehicle {
+    ecu:      Ecu      "ECU";
+    fuses:    FuseBox  "Fuse box";
+    fan:      Fan      "Fan";
+    left:     Corner   "Left corner";
+    right:    Corner   "Right corner";
+    bulkhead: Bulkhead "Bulkhead";
+    node:     NodeBox  "Node box";
+
+    splice sp_gnd "Ground splice";
+
+    wire yellow 0.75 "LAMP" [ecu.lamp_l, left.feed] { length: 2m; }
+    wire yellow 0.75 "LAMP" [ecu.lamp_r, right.feed] { length: 3m; }
+
+    wire red 2.5 "FAN" [fuses.fan, fan.pos] { length: 1m; }
+
+    wire violet 0.5 "HVIL" [ecu.hvil_out,   bulkhead.engine] { length: 1.5m; }
+    wire violet 0.5 "HVIL" [bulkhead.cabin, node.hvil] { length: 50cm; }
+
+    wire red 1 "ACC" [fuses.accessory, ecu.pwr];
+    wire red 1 "ACC" [fuses.accessory, node.pwr];
+
+    cable can "CAN" {
+        type:   "2x0.5 TP";
+        length: 4m;
+        twisted {
+            wire white/blue 0.5 "CAN H" [ecu.can_h, node.can_h];
+            wire white      0.5 "CAN L" [ecu.can_l, node.can_l];
+        }
+    }
+
+    wire black 1 "GND" [ecu.gnd,  sp_gnd];
+    wire black 1 "GND" [fan.neg,  sp_gnd];
+    wire black 1 "GND" [node.gnd, sp_gnd];
+}

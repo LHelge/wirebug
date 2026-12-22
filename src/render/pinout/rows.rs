@@ -157,8 +157,8 @@ impl FarText {
     /// then what its net joins beyond it, named from the splice's
     /// component, collapsed to `+N more` as room runs out. A boundary port
     /// on one of its component's connectors is a pin like any other; one on
-    /// no connector is where the conductor leaves its component, to be
-    /// carried on by a wire of the component it is placed in, and says so.
+    /// no connector is where the conductor leaves its component, by a wire
+    /// the wire list could not tell or by none, and says so.
     fn of_conductor(far: &FarEnd<'_>) -> Self {
         let texts = match far {
             FarEnd::Port(end) => Self::port_texts(end),

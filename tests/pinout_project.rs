@@ -488,13 +488,13 @@ fn a_pin_no_conductor_reaches_is_listed_visibly_unwired() {
 }
 
 #[test]
-fn a_conductor_leaving_through_a_boundary_port_is_marked_as_leaving() {
+fn a_conductor_through_a_boundary_port_names_the_pin_it_ends_on() {
     // The inverter's own TEMP+ conductor leaves it at the connectorless
-    // TEMP OUT, where the vehicle's wire carries it on: not a destination.
+    // TEMP OUT, where the vehicle's wire carries it on to the VCM.
     let tables = tables();
     assert_eq!(
         entries(tables[0].row("45")),
-        ["GY 0.5mm² → Vehicle.inv.temp_out (leaves Inverter)"]
+        ["GY 0.5mm² → Vehicle.vcm.temp (x1:8)"]
     );
 }
 

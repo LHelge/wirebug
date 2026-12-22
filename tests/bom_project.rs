@@ -94,10 +94,10 @@ fn the_bill_of_materials_counts_every_placement_and_lists_the_unspecified() {
         // The cables' own 3 m; the second has no length.
         (Cable, true, "2x0.5 TP", 2, copper(Some(3.0), 1)),
         (Cable, false, "", 1, copper(Some(1.5), 0)),
-        // 1 m + 0.5 m + 1 m of the vehicle's own, one unmeasured, the
-        // pod's unmeasured continuation of its feed, and each lamp bar's
-        // 2 m rail of two segments, counted once per bar.
-        (Wire, false, "RD 1 ", 9, copper(Some(6.5), 2)),
+        // 1 m + 0.5 m + 1 m of the vehicle's own (the last carried on
+        // inside the pod by its own wire), one unmeasured, and each lamp
+        // bar's 2 m rail of two segments, counted once per bar.
+        (Wire, false, "RD 1 ", 8, copper(Some(6.5), 1)),
         (Wire, true, "BK 0.5 FLRY-0.5-BK", 2, copper(Some(0.3), 1)),
         (Wire, true, "BK 0.5 TXL-0.5-BK", 1, copper(Some(2.0), 0)),
         (Wire, false, "BK 0.5 ", 10, copper(None, 10)),
@@ -135,7 +135,7 @@ fn a_component_line_carries_its_part_data_even_without_a_number() {
 }
 
 #[test]
-fn a_wire_line_says_how_many_conductors_continue_at_a_connectorless_boundary() {
+fn a_boundary_wire_is_not_a_second_conductor_and_a_connector_ends_one() {
     let design = design();
     let bom = Bom::from(&design);
     let boundary: Vec<(String, usize)> = bom
@@ -154,9 +154,10 @@ fn a_wire_line_says_how_many_conductors_continue_at_a_connectorless_boundary() {
             _ => None,
         })
         .collect();
-    // The pod's `feed` is on no connector; its `out` is on its own `x9`.
+    // The pod's `feed` is on no connector, so its wire is the vehicle's
+    // carried on; its `out` is on its own `x9`, where a conductor ends.
     let expect = [
-        ("RD 1 ", 1),
+        ("RD 1 ", 0),
         ("BK 0.5 FLRY-0.5-BK", 0),
         ("BK 0.5 TXL-0.5-BK", 0),
         ("BK 0.5 ", 0),
