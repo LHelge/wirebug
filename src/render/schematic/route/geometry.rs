@@ -88,6 +88,21 @@ pub(super) enum Dir {
 }
 
 impl Dir {
+    /// The direction from `a` to `b`, two points of one row or column.
+    pub(super) fn between(a: Point, b: Point) -> Dir {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        match (dx.abs() > dy.abs(), dx > 0.0, dy > 0.0) {
+            (true, true, _) => Dir::East,
+            (true, false, _) => Dir::West,
+            (false, _, true) => Dir::South,
+            (false, _, false) => Dir::North,
+        }
+    }
+
+    pub(super) fn is_level(self) -> bool {
+        matches!(self, Dir::East | Dir::West)
+    }
+
     pub(super) fn opposite(self) -> Dir {
         match self {
             Dir::North => Dir::South,

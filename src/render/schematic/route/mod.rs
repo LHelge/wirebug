@@ -24,11 +24,13 @@ mod astar;
 mod geometry;
 mod mend;
 mod nudge;
+mod toll;
 mod visibility;
 
-use astar::Avoid;
+use astar::{End, Search};
 use geometry::{Dir, Rect};
 use pathfinding::prelude::bfs;
+use toll::Tolls;
 use visibility::Ovg;
 
 use super::layout::{PlacedPort, Placement};
@@ -52,10 +54,17 @@ pub(super) struct RawRoute {
     pub(super) nodes: Vec<usize>,
 }
 
+/// A visibility graph, with what its steps cost beyond their length.
+struct Graph {
+    ovg: Ovg,
+    /// What the drawing charges, before any wire is routed.
+    tolls: Tolls,
+}
+
 /// A routing engine for one rendered diagram. Build once, then route
 /// every connection against the shared visibility graph.
 pub(super) struct Router {
-    ovg: Ovg,
+    graph: Graph,
     /// The keepouts: each part of a component's footprint (its box with
     /// its title row), inflated by the clearance.
     obstacles: Vec<Rect>,
@@ -105,8 +114,25 @@ impl Router {
             .into_iter()
             .collect();
 
+        Self::new(
+            Ovg::build(&obstacles, &extra),
+            (owners, obstacles),
+            soft_avoid,
+            pin_lanes,
+            clearance,
+        )
+    }
+
+    fn new(
+        ovg: Ovg,
+        (owners, obstacles): (Vec<usize>, Vec<Rect>),
+        soft_avoid: Vec<Vec<Point>>,
+        pin_lanes: Vec<Rect>,
+        clearance: f64,
+    ) -> Self {
+        let tolls = Tolls::new(&ovg, &soft_avoid, &pin_lanes);
         Self {
-            ovg: Ovg::build(&obstacles, &extra),
+            graph: Graph { ovg, tolls },
             obstacles,
             owners,
             soft_avoid,
@@ -153,45 +179,47 @@ impl Router {
     /// in by keepouts that meet.
     pub(super) fn connects(&self, a: &PlacedPort, b: &PlacedPort) -> bool {
         let (Some(from), Some(to)) = (
-            self.ovg.node_at(a.stub(self.clearance)),
-            self.ovg.node_at(b.stub(self.clearance)),
+            self.graph.ovg.node_at(a.stub(self.clearance)),
+            self.graph.ovg.node_at(b.stub(self.clearance)),
         ) else {
             return false;
         };
         bfs(
             &from,
-            |&node| self.ovg.neighbours(node).iter().map(|&(next, _)| next),
+            |&node| {
+                self.graph
+                    .ovg
+                    .neighbours(node)
+                    .iter()
+                    .map(|&(next, _)| next)
+            },
             |&node| node == to,
         )
         .is_some()
     }
 
-    /// Route a single connection through the graph, or `None` when it has
-    /// no route. `ovg` is the router's own graph or one refined from it.
-    fn route_one_avoiding(
+    /// The search for a route from `a` to `b` through `ovg` (the router's
+    /// own graph or one refined from it), weighed against `tolls`. `None`
+    /// when a stub has no node, so there is no route.
+    fn search<'a>(
         &self,
-        ovg: &Ovg,
-        a: &PlacedPort,
-        b: &PlacedPort,
-        avoid: &Avoid<'_>,
-    ) -> Option<RawRoute> {
-        let stub_a = ovg.node_at(a.stub(self.clearance))?;
-        let stub_b = ovg.node_at(b.stub(self.clearance))?;
-        let nodes = astar::find_route_avoiding(
+        ovg: &'a Ovg,
+        tolls: &'a Tolls,
+        (a, b): (&PlacedPort, &PlacedPort),
+    ) -> Option<Search<'a>> {
+        Some(Search {
             ovg,
-            a.pos,
-            out_dir(a),
-            stub_a,
-            b.pos,
-            out_dir(b).opposite(),
-            stub_b,
-            avoid,
-        )?;
-
-        Some(RawRoute {
-            a: a.pos,
-            b: b.pos,
-            nodes,
+            tolls,
+            start: End {
+                at: a.pos,
+                stub: ovg.node_at(a.stub(self.clearance))?,
+                dir: out_dir(a),
+            },
+            goal: End {
+                at: b.pos,
+                stub: ovg.node_at(b.stub(self.clearance))?,
+                dir: out_dir(b).opposite(),
+            },
         })
     }
 
@@ -213,16 +241,56 @@ impl Router {
         nets: &[usize],
         gap: f64,
     ) -> Result<Routed, Unrouted> {
+        let Graph { ovg, tolls } = &self.graph;
+        // Crossing a wire of its own net costs a wire nothing: it is a joint
+        // either way.
+        let against = |wire: usize, others: &[Vec<Point>]| {
+            let mut tolls = tolls.clone();
+            for (_, other) in others
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| nets[i] != nets[wire])
+            {
+                tolls.cross(ovg, other);
+            }
+            tolls
+        };
         let mut raws: Vec<RawRoute> = Vec::with_capacity(pairs.len());
         let mut routed: Vec<Vec<Point>> = Vec::with_capacity(pairs.len());
         for (pair, &(a, b)) in pairs.iter().enumerate() {
-            let raw = self
-                .route_one_avoiding(&self.ovg, a, b, &self.avoiding(&routed, &[]))
+            let nodes = self
+                .search(ovg, &against(pair, &routed), (a, b))
+                .and_then(|search| search.run())
                 .ok_or(Unrouted { pair })?;
-            routed.push(raw.points(&self.ovg));
+            let raw = RawRoute {
+                a: a.pos,
+                b: b.pos,
+                nodes,
+            };
+            routed.push(raw.corners(ovg));
             raws.push(raw);
         }
-        let wires = self.nudged(&self.ovg, &raws, gap);
+        // Each wire was weighed against those before it only. Now that all
+        // are there, one that pays a toll is routed again, once, and takes
+        // the new route if it is the cheaper: so of routes as good in
+        // themselves it has the one that crosses the fewest wires.
+        for (wire, &ends) in pairs.iter().enumerate() {
+            let tolls = against(wire, &routed);
+            let Some(search) = self.search(ovg, &tolls, ends) else {
+                continue;
+            };
+            let (cost, toll) = search.cost(&raws[wire].nodes);
+            if toll == 0 {
+                continue;
+            }
+            if let Some(nodes) = search.run()
+                && search.cost(&nodes).0 < cost
+            {
+                raws[wire].nodes = nodes;
+                routed[wire] = raws[wire].corners(ovg);
+            }
+        }
+        let wires = self.nudged(ovg, &raws, gap);
         Ok(mend::Mend::new(self, pairs, nets, gap).run(raws, wires))
     }
 
@@ -230,28 +298,13 @@ impl Router {
     fn nudged(&self, ovg: &Ovg, raws: &[RawRoute], gap: f64) -> Vec<Vec<Point>> {
         nudge::run(ovg, &self.obstacles, &self.pin_lanes, raws, gap)
     }
-
-    /// What a route is weighed against: the `routed` wires it may cross,
-    /// those it must not run along (`shunned`), and the drawing's own soft
-    /// guides and pin annotations.
-    fn avoiding<'a>(&'a self, routed: &'a [Vec<Point>], shunned: &'a [Vec<Point>]) -> Avoid<'a> {
-        Avoid {
-            crossing: routed,
-            shunned,
-            guides: &self.soft_avoid,
-            pin_lanes: &self.pin_lanes,
-        }
-    }
 }
 
 impl RawRoute {
-    /// The route's points, on the graph it was found on.
-    fn points(&self, ovg: &Ovg) -> Vec<Point> {
-        let mut pts = Vec::with_capacity(self.nodes.len() + 2);
-        pts.push(self.a);
-        pts.extend(self.nodes.iter().map(|&n| ovg.position(n)));
-        pts.push(self.b);
-        pts
+    /// The route's ends and corners, on the graph it was found on.
+    fn corners(&self, ovg: &Ovg) -> Vec<Point> {
+        let nodes = self.nodes.iter().map(|&n| ovg.position(n));
+        collapse_collinear([self.a].into_iter().chain(nodes).chain([self.b]).collect())
     }
 }
 
@@ -426,14 +479,13 @@ component sys {
         // graph nodes; `a`'s stub lies inside it.
         let clear = [(150.0, 50.0), (140.0, 50.0), (150.0, 80.0), (140.0, 80.0)]
             .map(|(x, y)| Point::new(x, y));
-        let router = Router {
-            ovg: Ovg::build(&[obstacle], &clear),
-            obstacles: vec![obstacle],
-            owners: vec![0],
-            soft_avoid: Vec::new(),
-            pin_lanes: Vec::new(),
-            clearance: 10.0,
-        };
+        let router = Router::new(
+            Ovg::build(&[obstacle], &clear),
+            (vec![0], vec![obstacle]),
+            Vec::new(),
+            Vec::new(),
+            10.0,
+        );
         let a = PlacedPort {
             port: PortName::from("a"),
             side: Side::East,
@@ -455,11 +507,7 @@ component sys {
             lead: 0.0,
         };
 
-        assert!(
-            router
-                .route_one_avoiding(&router.ovg, &a, &b, &router.avoiding(&[], &[]))
-                .is_none()
-        );
+        assert!(router.route_all(&[(&a, &b)], &[0], 10.0).is_err());
         // `route_all` names the failing pair by its position.
         let c = PlacedPort {
             port: PortName::from("c"),
@@ -507,14 +555,13 @@ component sys {
             Point::new(90.0, 100.0),
             Point::new(100.0, 100.0),
         ];
-        let router = Router {
-            ovg: Ovg::build(&[], &extra),
-            obstacles: Vec::new(),
-            owners: Vec::new(),
-            soft_avoid: Vec::new(),
-            pin_lanes: Vec::new(),
-            clearance: 10.0,
-        };
+        let router = Router::new(
+            Ovg::build(&[], &extra),
+            (Vec::new(), Vec::new()),
+            Vec::new(),
+            Vec::new(),
+            10.0,
+        );
 
         let wires = router
             .route_all(

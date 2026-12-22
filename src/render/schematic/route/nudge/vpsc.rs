@@ -105,9 +105,9 @@ pub(super) fn solve(vars: &[Var], constraints: &[Constraint]) -> Vec<f64> {
     // Offset of each variable from its block's reference position.
     let mut offset = vec![0.0_f64; n];
 
-    let position = |blocks: &[Block], block_of: &[usize], offset: &[f64], v: usize| {
-        blocks[block_of[v]].position() + offset[v]
-    };
+    // Where each variable stands now, kept rather than worked out: every
+    // merge looks at every constraint again.
+    let mut at: Vec<f64> = vars.iter().map(|var| var.desired).collect();
 
     loop {
         // Most-violated constraint whose endpoints are in different
@@ -118,8 +118,7 @@ pub(super) fn solve(vars: &[Var], constraints: &[Constraint]) -> Vec<f64> {
             if block_of[c.left] == block_of[c.right] {
                 continue;
             }
-            let v = position(&blocks, &block_of, &offset, c.left) + c.gap
-                - position(&blocks, &block_of, &offset, c.right);
+            let v = at[c.left] + c.gap - at[c.right];
             if v > TOL && worst.is_none_or(|(_, w)| v > w) {
                 worst = Some((ci, v));
             }
@@ -144,11 +143,12 @@ pub(super) fn solve(vars: &[Var], constraints: &[Constraint]) -> Vec<f64> {
             tier.count += r.count;
             tier.sum += r.sum - shift * r.count;
         }
+        let position = blocks[bl].position();
+        for &m in &blocks[bl].members {
+            at[m] = position + offset[m];
+        }
     }
-
-    (0..n)
-        .map(|i| position(&blocks, &block_of, &offset, i))
-        .collect()
+    at
 }
 
 #[cfg(test)]

@@ -92,3 +92,18 @@ fn a_wire_goes_round_the_far_box_on_the_east_or_under_it() {
     assert!(side.iter().all(|&(_, y)| y >= 0.0), "{side:?}");
     assert!(side.iter().any(|&(_, y)| y > 0.0), "{side:?}");
 }
+
+/// Of two routes as good in themselves a wire takes the one that crosses
+/// fewer of the others, those routed after it too.
+#[test]
+fn a_wire_goes_round_a_box_on_the_side_a_later_wire_leaves_free() {
+    let rendered = render(&design());
+    let (_, svg) = rendered
+        .iter()
+        .find(|(filename, _)| filename == "stacked_beside.svg")
+        .expect("view rendered");
+    let [round, beside] = wire_points(svg).try_into().expect("two wires");
+    assert!(beside.iter().all(|&(x, _)| x > 0.0), "{beside:?}");
+    assert!(round.iter().all(|&(x, _)| x <= 0.0), "{round:?}");
+    assert!(round.iter().any(|&(x, _)| x < 0.0), "{round:?}");
+}

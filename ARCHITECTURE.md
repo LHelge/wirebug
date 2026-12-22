@@ -585,7 +585,8 @@ adds no inference (`src/render/schematic/layout.rs`):
   (`PinAnnotation::bound`, where it is drawn, turned or moved past a
   title) moves, in wire order, to the nearest place along its wire (in
   whole units) where the whole code sits on one run, off every annotation,
-  title and text box, and as clear of crossings and other codes as before
+  title and text box, as clear of other codes as before, and clear of
+  crossings by its own length and halo (`CodeObstacle::crossing_beside`)
   (`draw::code_anchors`). A code already clear of every annotation keeps
   its place. So does one on a short wire between two ports whose turned
   texts run beside it over its whole length: from the default grid up,
@@ -687,8 +688,9 @@ from a north-side port has the row to cross before it can turn:
 `PlacedPort.lead` is the row's height on a box's north side (nothing
 elsewhere), and `PlacedPort::stub` runs the lead and then the one-step
 clearance, so the stub's tip sits on the keepout's edge as on any other
-side. That first run still crosses the title where the port stands under
-the text; a rail joining north ports no longer runs through every title.
+side. A rail joining north ports so runs above the titles, not through
+them.
+
 A north-side neighbour therefore needs the row's height more room than
 one on any other side (`include_too_close`), and the way over a box is
 that much longer than the way under it.
@@ -730,8 +732,8 @@ rows of ports, one either side of each short wire, share the pitch.
 An annotation is a **soft obstacle** for the router. Its lane
 (`PinAnnotation::lane`: from the port and its stub's line out past the
 text, in whole grid steps, never past the next port's line) adds its edges
-to the visibility graph, a step through it costs as much as crossing a
-wire, and the nudge treats its edges as walls that give way before wires
+to the visibility graph, a step through it costs as much as crossing two
+wires, and the nudge treats its edges as walls that give way before wires
 are squeezed together (Connector routing, below). So a channel wire runs
 below the texts of the ports it passes, and a wire's own first bend comes
 past its own text, wherever that takes no further bend; where it does, or
@@ -740,18 +742,19 @@ cost a route: `include_too_close` and `unroutable_wire` do not depend on
 annotations, so a longer designator cannot break a view that checks. (A
 hard obstacle would; lengthening every stub by its text would move wires
 that have a clear way.) The component title above a box is kept clear: a
-north-side annotation whose area would meet `PlacedComponent::title_extent`
-moves out along its stub (`PinAnnotation::clear_title`, a `lift` rounded
-up to a whole unit) until its near end, the pin number of a turned text,
-sits `PIN_TITLE_GAP` above the title; one clear of the title keeps its
-place, and an enclosure's ports, which have no title over them, never
-move. The move only lengthens the annotation's reach, which
-`PlacedPort::pin_extent` and its lane report, so off-view stubs still
-start past it, wires turn past it and the canvas still holds it. The
-canvas (`Placement::viewbox`) keeps every annotation `PIN_CANVAS_PAD`
-inside it, applied after the margin so a view whose annotations the
-margin already holds keeps its canvas; `view_too_large` sees the same
-canvas.
+north-side annotation whose area would meet the title (the wider of
+`PlacedComponent::title_extent`, a flat estimate, and `title_bound`, which
+is wider for a short title of wide letters) moves out along its stub
+(`PinAnnotation::clear_title`, a `lift` rounded up to a whole unit) until
+its near end, the pin number of a turned text, sits `PIN_TITLE_GAP` above
+the title; one clear of the title keeps its place, and an enclosure's
+ports, which have no title over them, never move. The move only lengthens
+the annotation's reach, which `PlacedPort::pin_extent` and its lane report,
+so off-view stubs still start past it, wires turn past it and the canvas
+still holds it. The canvas (`Placement::viewbox`) keeps every annotation
+`PIN_CANVAS_PAD` inside it, applied after the margin so a view whose
+annotations the margin already holds keeps its canvas; `view_too_large`
+sees the same canvas.
 
 **Off-view references** (`render/schematic/off_view.rs`, always on, no
 syntax). `Placement::compute` records on each placed port
@@ -1558,7 +1561,7 @@ splice fewer than two conductors of its merged component end on
   line and labelled on an include each ends on. One wire turning on the
   other's line counts too, since it reads as a joint. Two wires that cross
   over between facing boxes are parted from four steps between the boxes
-  up, and reported below that, as any two wires in a gap are.
+  up; more that cross over each other need more than two steps each.
   Last, the canvas: each
   renderer's `layout` also reports `ViewLayout.canvas`, the viewBox of the
   view's standalone SVG (titled and stamped, the largest of the output
@@ -1792,7 +1795,8 @@ src/
 │   │       ├── mend.rs      # reroute wires nudging leaves on one line
 │   │       ├── geometry.rs  # Rect, Dir
 │   │       ├── visibility.rs# orthogonal visibility graph (§4)
-│   │       ├── astar.rs     # A* via the `pathfinding` crate (§5)
+│   │       ├── toll.rs      # what a step costs beyond its length
+│   │       ├── astar.rs     # A* over the graph (§5)
 │   │       └── nudge/       # separate wires sharing a channel (§6)
 │   │           ├── mod.rs       # pipeline: segments → order → place
 │   │           ├── segments.rs  # maximal segments + shared-edge detection
@@ -1948,7 +1952,9 @@ segments outside the clearance-inflated boxes. Walls outrank pins, and
 pins outrank free segments, as strength tiers (`vpsc::Strength`), not
 large weights: a block sits exactly where its strongest members put it,
 so a segment pushed against a wall lands on the wall's grid line rather
-than a weight's rounding error off it. The solver merges blocks and never
+than a weight's rounding error off it. Of the walls on one side of a
+segment only the nearest is given to the solver, which looks at every
+constraint for every merge. The solver merges blocks and never
 splits them, so a separation it cannot keep (more wires than a channel
 between two keepouts has lines for) would hold and a wall give way,
 drawing a wire inside a box. `place::solve_axis` therefore solves again
@@ -1968,42 +1974,58 @@ touches a port is pinned, so two wires that swap rows between facing boxes
 share a stretch of one row or the other wherever each makes its one turn.
 Where the nudged drawing has wires of two nets on one line, or one turning
 on the other, one wire of the pair is routed again shunning the other (a
-step along it costs four bends) on a refined graph with a line more
-between every two (`Ovg::refined`), then the other round it, and the whole
-drawing nudged again. Of these trials the one with least on one line, then
-fewest bends, then shortest wires is taken if it leaves strictly less than
-before, until none does. So a drawing with nothing to part is the one
-nudging gave, and one that has is a few bends richer. What stays comes
-back with the wires (`Routed::shared`) as `overlapping_wires` (see DSL
-validation). Two wires of one net on one line are a joint, drawn as it is
-and never mended. Not implemented: the
-paper's general branching-tree ordering (pseudo-direction + split
-points) and alley-midpoint recentring. Revisit if a view needs them.
+step along it costs four bends) on a refined graph with a line more between
+every two (`Ovg::refined`), and, where that does not do, the other then
+routed round it. The whole drawing is nudged again for each trial, plainest
+routes first, and the first that parts the pair and leaves strictly less on
+one line is taken. A trial that parts the pair but lands on a third wire is
+followed up by moving that one aside. Where nothing parts the pair, the
+trial that leaves the least is taken, if less than before. A pair no trial
+helped gets another go once others have moved. At most `MAX_REROUTES` wires
+are routed again per view: `check` runs this on every edit in an editor,
+and a view crowded past mending must not hold it up. So a drawing with
+nothing to part is the one nudging gave, and one that has is a few bends
+richer. What stays comes back with the wires (`Routed::shared`) as
+`overlapping_wires` (see DSL validation). Two wires of one net on one line
+are a joint, drawn as it is and never mended. Not implemented: the paper's
+general branching-tree ordering (pseudo-direction + split points) and
+alley-midpoint recentring. Revisit if a view needs them.
 
 Routing is deterministic: the same view gives the same bytes in every
 run and every process, and `check`'s Layout lints, which route with the
 same `Router`, see the same routes. Nothing on the way iterates a hash
-map. Two choices settle the ties a symmetric layout produces:
+map. These choices settle the ties a symmetric layout produces:
 
 - **A\* ties.** Two routes of equal cost (a wire going round a box on
-  either side) are settled by the order A\* is handed a node's
-  successors, so the visibility graph lists every node's neighbours in
-  `Dir` order (north, south, east, west). In practice a wire that must go
-  round a box goes east rather than west. Over or under a box is no tie:
-  the title row makes the way over the longer one. The
-  graph keeps its cells in a dense `Vec` in coordinate order, not a map.
+  either side) are settled by the order A\* is handed a node's successors,
+  so the visibility graph lists every node's neighbours in `Dir` order
+  (north, south, east, west). In practice a wire that must go round a box
+  goes east rather than west. Over or under a box is no tie: the title row
+  makes the way over the longer one. The search (`astar::Search::run`)
+  takes, of states equally promising, the one farther along and then the
+  one found first. The graph keeps its cells in a dense `Vec` in coordinate
+  order, not a map.
+- **Later wires.** A wire is weighed against the crossings of those
+  routed before it only, so of two ways round a box it may take the one a
+  later wire then enters by. So once all are routed each wire that crosses
+  anything is routed once more, in connection order, against all the
+  others, and keeps the new route only if it is cheaper
+  (`Router::route_all`). Crossing a wire of its own net costs nothing.
 - **Nudging order.** `nudge::segments::shared_edges` is an `IndexMap`, so
   channels, and the separation constraints built from them, come in the
   order the routes (in connection order) first reach them; the solver
   breaks equal violations by constraint order.
-- **Mending** tries the pairs left on one line in connection order, the
-  later wire first, and takes the first of equally good trials.
+- **Mending** tries the pairs left on one line by how near each other
+  their wires are listed, then in connection order: neighbours have the
+  least room and go while the lines between them are free. Of two trials
+  as plain, the one that moves the later wire goes first.
 - **Off-view references** are fitted in port order (boxes in include
   order, ports in side order, then the enclosure), each against those
   before it; they never feed back into routing.
 
-`tests/fixtures/tied_routes_project` holds the mirror-image ties; a
-test renders it repeatedly in one process and a CLI test in several.
+`tests/fixtures/tied_routes_project` holds the mirror-image ties, and one
+that a later wire settles; a test renders it repeatedly in one process and
+a CLI test in several.
 
 ## Dependencies
 
@@ -2045,9 +2067,8 @@ Runtime:
 - [`csv`] — RFC 4180 writing of the exported tables (`export/records/`):
   quoting of labels with commas, quotes and line breaks, and a check that
   every row has a field per column.
-- [`pathfinding`] — A* over the orthogonal visibility graph for
-  object-avoiding connector routing (render path), and the breadth-first
-  reachability test `check` uses to find wires the router cannot route.
+- [`pathfinding`] — the breadth-first reachability test `check` uses to
+  find wires the router cannot route.
 - [`askama`] — compile-time HTML templates (`templates/`); the `index.html`
   shared by `render` and `serve`.
 - [`axum`] (feature `ws`) — the `serve` HTTP server + live-reload websocket.

@@ -11,244 +11,158 @@
 //! This forces the first segment out of the source and the last segment
 //! into the target along the correct port normals.
 
-use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
-use pathfinding::prelude::astar;
-
-use super::geometry::{Dir, Rect};
+use super::geometry::Dir;
+use super::toll::Tolls;
 use super::visibility::Ovg;
 use super::{BEND_PENALTY, SCALE};
 use crate::render::geometry::Point;
 
 const EPS: f64 = 1e-6;
-/// Cost of one proper wire crossing. Kept below a bend so bend count still
-/// dominates, but far above ordinary length so crossings break equal-bend
-/// ties before path length does.
-const CROSSING_PENALTY: i64 = BEND_PENALTY / 10;
-const SOFT_OVERLAP_PENALTY: i64 = BEND_PENALTY / 10;
-/// Cost of one step through a pin annotation's lane, as of crossing a
-/// wire: a text is worth a longer way round, not another bend.
-const PIN_LANE_PENALTY: i64 = BEND_PENALTY / 10;
-/// Cost of one step along a wire that must be kept off: worth several
-/// bends, so it is left at the first line that offers a way.
-const SHUNNED_PENALTY: i64 = 4 * BEND_PENALTY;
 
-/// What a route pays to meet. None of it forbids a step.
-#[derive(Default)]
-pub(super) struct Avoid<'a> {
-    /// Wires already routed: crossing one costs.
-    pub(super) crossing: &'a [Vec<Point>],
-    /// Wires running along which costs more than bending away.
-    pub(super) shunned: &'a [Vec<Point>],
-    /// Soft guide lines: running along one costs.
-    pub(super) guides: &'a [Vec<Point>],
-    /// The pin annotations' lanes: passing through one costs.
-    pub(super) pin_lanes: &'a [Rect],
+/// One end of a connection: its connection point, the stub node the route
+/// passes, and the way it travels between the two (out of the source, into
+/// the target).
+#[derive(Clone, Copy)]
+pub(super) struct End {
+    pub(super) at: Point,
+    pub(super) stub: usize,
+    pub(super) dir: Dir,
 }
 
-/// Find a minimal-cost orthogonal route from a source connection point
-/// (leaving along `start_dir`) to a target connection point (entered
-/// along `goal_in_dir`), via the stub nodes `start_stub` / `goal_stub`.
-/// Returns the base OVG node-id path (`start_stub` … `goal_stub`,
-/// excluding the synthetic port nodes), or `None` if the graph offers no
-/// route. Meeting anything in `avoid` adds its penalty.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn find_route_avoiding(
-    ovg: &Ovg,
-    start_pos: Point,
-    start_dir: Dir,
-    start_stub: usize,
-    goal_pos: Point,
-    goal_in_dir: Dir,
-    goal_stub: usize,
-    avoid: &Avoid<'_>,
-) -> Option<Vec<usize>> {
-    let search = Search {
-        ovg,
-        start_pos,
-        start_dir,
-        start_stub,
-        goal_pos,
-        goal_in_dir,
-        goal_stub,
-        avoid,
-        met: RefCell::new(vec![[None; 4]; ovg.node_count()]),
-        port_a: ovg.node_count(),
-        port_b: ovg.node_count() + 1,
-    };
-
-    let (path, _cost) = astar(
-        &(search.port_a, start_dir),
-        |&(id, dir)| search.successors(id, dir),
-        |&(id, dir)| search.heuristic(id, dir),
-        |&(id, _)| id == search.port_b,
-    )?;
-
-    let nodes = path
-        .iter()
-        .map(|&(id, _)| id)
-        .filter(|&id| id != search.port_a && id != search.port_b)
-        .collect();
-    Some(nodes)
-}
-
-struct Search<'a> {
-    ovg: &'a Ovg,
-    start_pos: Point,
-    start_dir: Dir,
-    start_stub: usize,
-    goal_pos: Point,
-    goal_in_dir: Dir,
-    goal_stub: usize,
-    avoid: &'a Avoid<'a>,
-    /// What each step out of a node meets ([`Self::met_cost`]), by its
-    /// direction, once asked: the search takes most steps several times.
-    met: RefCell<Vec<[Option<i64>; 4]>>,
-    port_a: usize,
-    port_b: usize,
+/// A search of `ovg` for the cheapest route from `start` to `goal`, each
+/// step paying its price in `tolls` on top of its length and bend.
+pub(super) struct Search<'a> {
+    pub(super) ovg: &'a Ovg,
+    pub(super) tolls: &'a Tolls,
+    pub(super) start: End,
+    pub(super) goal: End,
 }
 
 impl Search<'_> {
+    /// The synthetic nodes of the two connection points.
+    fn port_a(&self) -> usize {
+        self.ovg.node_count()
+    }
+
+    fn port_b(&self) -> usize {
+        self.ovg.node_count() + 1
+    }
+
+    /// The cheapest route as graph nodes (`start.stub` … `goal.stub`), or
+    /// `None` if the graph offers no route.
+    ///
+    /// The states, a node and the direction it is entered by, are numbered,
+    /// so what the search knows of each is an array: a view whose wires
+    /// must be parted is searched many times over. Of states equally
+    /// promising the one farther along goes first, then the one found
+    /// first, so successor order settles a tie.
+    pub(super) fn run(&self) -> Option<Vec<usize>> {
+        let state = |(id, dir): (usize, Dir)| 4 * id + dir as usize;
+        let mut best = vec![i64::MAX; 4 * (self.port_b() + 1)];
+        let mut from: Vec<Option<(usize, Dir)>> = vec![None; best.len()];
+        let mut open = BinaryHeap::new();
+        let mut found = 0_usize;
+        let start = (self.port_a(), self.start.dir);
+        best[state(start)] = 0;
+        open.push((
+            Reverse(self.heuristic(start.0, start.1)),
+            0,
+            Reverse(0),
+            start,
+        ));
+        while let Some((_, cost, _, at)) = open.pop() {
+            if at.0 == self.port_b() {
+                let back = std::iter::successors(Some(at), |&s| from[state(s)]);
+                let mut nodes: Vec<usize> = back
+                    .map(|(id, _)| id)
+                    .filter(|&id| id != self.port_a() && id != self.port_b())
+                    .collect();
+                nodes.reverse();
+                return Some(nodes);
+            }
+            if cost > best[state(at)] {
+                continue;
+            }
+            self.each_successor(at, |next, step| {
+                let cost = cost + step;
+                if cost < best[state(next)] {
+                    best[state(next)] = cost;
+                    from[state(next)] = Some(at);
+                    found += 1;
+                    let promise = cost + self.heuristic(next.0, next.1);
+                    open.push((Reverse(promise), cost, Reverse(found), next));
+                }
+            });
+        }
+        None
+    }
+
+    /// What the route through `nodes` costs from stub to stub, and how much
+    /// of that is tolls. The steps to the ports are the same for all.
+    pub(super) fn cost(&self, nodes: &[usize]) -> (i64, i64) {
+        let mut entry = self.start.dir;
+        let (mut cost, mut tolls) = (0, 0);
+        for step in nodes.windows(2) {
+            let (from, to) = (self.ovg.position(step[0]), self.ovg.position(step[1]));
+            let dir = Dir::between(from, to);
+            let toll = self.tolls.of(step[0], dir);
+            tolls += toll;
+            cost += step_cost(from, to, entry, dir) + toll;
+            entry = dir;
+        }
+        if entry != self.goal.dir {
+            cost += BEND_PENALTY;
+        }
+        (cost, tolls)
+    }
+
     fn pos(&self, id: usize) -> Point {
-        if id == self.port_a {
-            self.start_pos
-        } else if id == self.port_b {
-            self.goal_pos
+        if id == self.port_a() {
+            self.start.at
+        } else if id == self.port_b() {
+            self.goal.at
         } else {
             self.ovg.position(id)
         }
     }
 
-    fn successors(&self, id: usize, dir: Dir) -> Vec<((usize, Dir), i64)> {
-        if id == self.port_a {
-            let to = self.ovg.position(self.start_stub);
-            return vec![(
-                (self.start_stub, self.start_dir),
-                self.seg_cost(self.start_pos, to, dir, self.start_dir),
-            )];
-        }
-        if id == self.port_b {
-            return Vec::new();
-        }
-
+    /// Hand every step out of a state, and its cost, to `visit`.
+    fn each_successor(&self, (id, dir): (usize, Dir), mut visit: impl FnMut((usize, Dir), i64)) {
         let from = self.pos(id);
-        let mut out: Vec<((usize, Dir), i64)> = self
-            .ovg
-            .neighbours(id)
-            .iter()
-            .map(|&(nb, edir)| {
-                let to = self.ovg.position(nb);
-                let met = *self.met.borrow_mut()[id][edir as usize]
-                    .get_or_insert_with(|| self.met_cost(from, to));
-                ((nb, edir), Self::step_cost(from, to, dir, edir) + met)
-            })
-            .collect();
-
-        if id == self.goal_stub {
-            out.push((
-                (self.port_b, self.goal_in_dir),
-                self.seg_cost(from, self.goal_pos, dir, self.goal_in_dir),
-            ));
+        let step = |to: usize, along: Dir| step_cost(from, self.pos(to), dir, along);
+        if id == self.port_a() {
+            let (stub, along) = (self.start.stub, self.start.dir);
+            visit((stub, along), step(stub, along));
+            return;
         }
-        out
+        for &(next, along) in self.ovg.neighbours(id) {
+            visit((next, along), step(next, along) + self.tolls.of(id, along));
+        }
+        if id == self.goal.stub {
+            let along = self.goal.dir;
+            visit((self.port_b(), along), step(self.port_b(), along));
+        }
     }
 
     fn heuristic(&self, id: usize, dir: Dir) -> i64 {
         let p = self.pos(id);
-        let dx = self.goal_pos.x - p.x;
-        let dy = self.goal_pos.y - p.y;
-        len_scaled(p, self.goal_pos) + BEND_PENALTY * min_bends(dx, dy, dir)
+        let dx = self.goal.at.x - p.x;
+        let dy = self.goal.at.y - p.y;
+        len_scaled(p, self.goal.at) + BEND_PENALTY * min_bends(dx, dy, dir)
     }
+}
 
-    fn seg_cost(&self, from: Point, to: Point, entry: Dir, step: Dir) -> i64 {
-        Self::step_cost(from, to, entry, step) + self.met_cost(from, to)
-    }
-
-    /// The cost of a step in itself: its length, and its bend.
-    fn step_cost(from: Point, to: Point, entry: Dir, step: Dir) -> i64 {
-        let bend = if step == entry { 0 } else { BEND_PENALTY };
-        len_scaled(from, to) + bend
-    }
-
-    /// The penalties for what a step meets of [`Avoid`].
-    fn met_cost(&self, from: Point, to: Point) -> i64 {
-        CROSSING_PENALTY * crossing_count(from, to, self.avoid.crossing)
-            + SHUNNED_PENALTY * overlap_count(from, to, self.avoid.shunned)
-            + SOFT_OVERLAP_PENALTY * overlap_count(from, to, self.avoid.guides)
-            + PIN_LANE_PENALTY * lane_count(from, to, self.avoid.pin_lanes)
-    }
+/// The cost of a step in itself: its length, and its bend.
+fn step_cost(from: Point, to: Point, entry: Dir, step: Dir) -> i64 {
+    let bend = if step == entry { 0 } else { BEND_PENALTY };
+    len_scaled(from, to) + bend
 }
 
 fn len_scaled(a: Point, b: Point) -> i64 {
     (((a.x - b.x).abs() + (a.y - b.y).abs()) * SCALE).round() as i64
-}
-
-fn crossing_count(a: Point, b: Point, avoid: &[Vec<Point>]) -> i64 {
-    avoid
-        .iter()
-        .flat_map(|route| route.windows(2))
-        .filter(|w| orthogonally_intersects(a, b, w[0], w[1]))
-        .count() as i64
-}
-
-fn overlap_count(a: Point, b: Point, avoid: &[Vec<Point>]) -> i64 {
-    avoid
-        .iter()
-        .flat_map(|route| route.windows(2))
-        .filter(|w| collinear_overlap(a, b, w[0], w[1]))
-        .count() as i64
-}
-
-fn lane_count(a: Point, b: Point, lanes: &[Rect]) -> i64 {
-    lanes.iter().filter(|r| r.blocks_segment(a, b)).count() as i64
-}
-
-fn orthogonally_intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
-    let ab_horizontal = (a.y - b.y).abs() < EPS;
-    let cd_horizontal = (c.y - d.y).abs() < EPS;
-    if ab_horizontal == cd_horizontal {
-        return false;
-    }
-
-    let (h0, h1, v0, v1) = if ab_horizontal {
-        (a, b, c, d)
-    } else {
-        (c, d, a, b)
-    };
-    let h_y = h0.y;
-    let v_x = v0.x;
-    let h_lo = h0.x.min(h1.x);
-    let h_hi = h0.x.max(h1.x);
-    let v_lo = v0.y.min(v1.y);
-    let v_hi = v0.y.max(v1.y);
-
-    v_x > h_lo + EPS && v_x < h_hi - EPS && h_y > v_lo + EPS && h_y < v_hi - EPS
-}
-
-pub(super) fn collinear_overlap(a: Point, b: Point, c: Point, d: Point) -> bool {
-    let ab_horizontal = (a.y - b.y).abs() < EPS;
-    let cd_horizontal = (c.y - d.y).abs() < EPS;
-    if ab_horizontal != cd_horizontal {
-        return false;
-    }
-
-    if ab_horizontal {
-        if (a.y - c.y).abs() >= EPS {
-            return false;
-        }
-        intervals_overlap(a.x, b.x, c.x, d.x)
-    } else {
-        if (a.x - c.x).abs() >= EPS {
-            return false;
-        }
-        intervals_overlap(a.y, b.y, c.y, d.y)
-    }
-}
-
-fn intervals_overlap(a0: f64, a1: f64, b0: f64, b1: f64) -> bool {
-    let (a_lo, a_hi) = (a0.min(a1), a0.max(a1));
-    let (b_lo, b_hi) = (b0.min(b1), b0.max(b1));
-    a_hi.min(b_hi) - a_lo.max(b_lo) > EPS
 }
 
 /// A lower bound on the bends still needed to reach the goal from a node
@@ -295,7 +209,27 @@ fn min_bends(dx: f64, dy: f64, dir: Dir) -> i64 {
 mod tests {
     use super::super::collapse_collinear;
     use super::super::geometry::Rect;
+    use super::super::mend::collinear_overlap;
     use super::*;
+
+    /// The cheapest route's nodes between two ends, each its connection
+    /// point, the way it is travelled and its stub node.
+    fn search(
+        ovg: &Ovg,
+        tolls: &Tolls,
+        start: (Point, Dir, usize),
+        goal: (Point, Dir, usize),
+    ) -> Vec<usize> {
+        let end = |(at, dir, stub)| End { at, stub, dir };
+        Search {
+            ovg,
+            tolls,
+            start: end(start),
+            goal: end(goal),
+        }
+        .run()
+        .expect("route")
+    }
 
     /// Resolve a route to its collapsed polyline, the way the router does
     /// for rendering — prepend/append the port points, map nodes to
@@ -309,8 +243,7 @@ mod tests {
         db: Dir,
         sb: usize,
     ) -> Vec<Point> {
-        let nodes =
-            find_route_avoiding(ovg, a, da, sa, b, db, sb, &Avoid::default()).expect("route");
+        let nodes = search(ovg, &Tolls::new(ovg, &[], &[]), (a, da, sa), (b, db, sb));
         let mut pts = vec![a];
         pts.extend(nodes.iter().map(|&n| ovg.position(n)));
         pts.push(b);
@@ -383,7 +316,7 @@ mod tests {
         let a_stub = Point::new(10.0, 0.0);
         let b = Point::new(100.0, 100.0);
         let b_stub = Point::new(90.0, 100.0);
-        let avoid = vec![vec![Point::new(0.0, 50.0), Point::new(20.0, 50.0)]];
+        let avoid = [[Point::new(0.0, 50.0), Point::new(20.0, 50.0)]];
         let extra = [
             a,
             a_stub,
@@ -396,20 +329,9 @@ mod tests {
         let sa = ovg.node_at(a_stub).unwrap();
         let sb = ovg.node_at(b_stub).unwrap();
 
-        let nodes = find_route_avoiding(
-            &ovg,
-            a,
-            Dir::East,
-            sa,
-            b,
-            Dir::East,
-            sb,
-            &Avoid {
-                crossing: &avoid,
-                ..Avoid::default()
-            },
-        )
-        .expect("route");
+        let mut tolls = Tolls::new(&ovg, &[], &[]);
+        tolls.cross(&ovg, &avoid[0]);
+        let nodes = search(&ovg, &tolls, (a, Dir::East, sa), (b, Dir::East, sb));
         let mut path = vec![a];
         path.extend(nodes.iter().map(|&n| ovg.position(n)));
         path.push(b);
@@ -418,7 +340,7 @@ mod tests {
         assert!(
             !path
                 .windows(2)
-                .any(|w| orthogonally_intersects(w[0], w[1], avoid[0][0], avoid[0][1])),
+                .any(|w| (w[0].x - 10.0).abs() < EPS && (w[1].x - 10.0).abs() < EPS),
             "route still crosses avoided segment: {path:?}"
         );
         assert!(
@@ -446,20 +368,8 @@ mod tests {
         let sa = ovg.node_at(a_stub).unwrap();
         let sb = ovg.node_at(b_stub).unwrap();
 
-        let nodes = find_route_avoiding(
-            &ovg,
-            a,
-            Dir::East,
-            sa,
-            b,
-            Dir::East,
-            sb,
-            &Avoid {
-                guides: &soft_avoid,
-                ..Avoid::default()
-            },
-        )
-        .expect("route");
+        let tolls = Tolls::new(&ovg, &soft_avoid, &[]);
+        let nodes = search(&ovg, &tolls, (a, Dir::East, sa), (b, Dir::East, sb));
         let mut path = vec![a];
         path.extend(nodes.iter().map(|&n| ovg.position(n)));
         path.push(b);
