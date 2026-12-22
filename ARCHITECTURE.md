@@ -11,22 +11,24 @@ Keep this file true in the same change that alters what it describes.
 
 The only input is the **`.wb` DSL** (reference: `docs/`, one page per
 topic; `tests/docs.rs` parses every `wb` code block in it and in the agent
-skill's source, `skill/SKILL.md`). Five CLI commands share
+skill's source, `skill/`). Five CLI commands share
 it: `check`, `render`, `export`, `serve` and `lsp`; `fmt` shares its
 front half (discover, load, lex, parse). Of the other three,
 `manifest version` reads only `wirebug.toml` (see Project manifest),
 **`skill` (`src/skill.rs`)** reads nothing: `skill::Skill::current()` is
-`skill/SKILL.md` (`include_str!`, shipped by `Cargo.toml`'s `skill/**`
+`skill/SKILL.md` and the `skill/references/*.md` it links to
+(`skill::REFERENCES`; all `include_str!`, shipped by `Cargo.toml`'s `skill/**`
 include) with `metadata:` / `wirebug-version: "<CARGO_PKG_VERSION>"`
-appended to its frontmatter (`metadata` being the string map the Agent
+appended to the frontmatter of `SKILL.md` (`metadata` being the string map the Agent
 Skills format allows, so harnesses accept it; the source carries no
 version, so a release bumps nothing more). `wirebug skill` writes it to
-stdout alone; `--install <harness>` writes it to `cli::Harness::install_path`
-(only `claude`: `.claude/skills/wirebug-dsl/SKILL.md`) under the current
+stdout alone, every file as one text; `--out <dir>` writes the files into a
+directory and `--install <harness>` into `cli::Harness::install_dir`
+(only `claude`: `.claude/skills/wirebug-dsl/`) under the current
 directory, never the project root, creating directories and overwriting,
-naming the path on stderr, and failing with `Error::SkillInstall` naming
+naming the paths on stderr, and failing with `Error::SkillInstall` naming
 the path it could not create or write. This repository's own
-`.claude/skills/wirebug-dsl/SKILL.md` is that install output:
+`.claude/skills/wirebug-dsl/` is that install output:
 `tests/docs.rs` fails when it differs from the source except for the
 version line. And
 **`init` (`src/init.rs`)** only writes a project: `init::Scaffold` creates
@@ -1677,7 +1679,7 @@ src/
 ├── main.rs          # clap CLI: `init`, `check`, `fmt`, `render`, `export`, `serve`, `lsp`, `manifest version`, `skill`
 ├── lib.rs           # re-exports; check_project + render::render_views
 ├── init.rs          # Scaffold: `wirebug init` writes wirebug.toml, main.wb, .gitignore
-├── skill.rs         # Skill: skill/SKILL.md, version-stamped, printed or installed
+├── skill.rs         # Skill: skill/ (SKILL.md, references/), version-stamped, printed or installed
 ├── pipeline.rs      # check_loaded: dsl::check_loaded, then render::lint
 │                    #   (the layout checks) — shared by check_project and lsp
 │
@@ -1823,8 +1825,8 @@ language config (declarative highlighting, no server needed) and a thin
 The Claude Code plugin lives at `plugin/`, listed by the repository's
 marketplace, `.claude-plugin/marketplace.json` (marketplace `wirebug`,
 plugin `wirebug`, source `./plugin`). It holds no code: `.claude-plugin/plugin.json`
-(the version, kept equal to the crate's), `skills/wirebug-dsl/SKILL.md`
-(exactly what `wirebug skill` emits, stamp included) and `.lsp.json`,
+(the version, kept equal to the crate's), `skills/wirebug-dsl/`
+(exactly what `wirebug skill --out` writes, stamp included) and `.lsp.json`,
 which runs `wirebug lsp` from the PATH for `.wb` files, so the agent gets
 the server's diagnostics as it edits. The plugin installs no binary.
 `tests/plugin.rs` holds the skill, the version and the server command to
@@ -1833,11 +1835,14 @@ the build.
 `docs/` is the language reference for a human reader: `README.md` (the
 index and a table of every statement), `syntax.md`, `projects.md`,
 `components.md`, `connectors.md`, `wires-and-cables.md` and `views.md`.
-The agent skill, `skill/SKILL.md` (installed for this repository's own
-agents at `.claude/skills/wirebug-dsl/SKILL.md`; edit the source, then
+The agent skill, `skill/` (installed for this repository's own
+agents at `.claude/skills/wirebug-dsl/`; edit the source, then
 rerun `wirebug skill --install claude`), is a separate,
-self-contained reference written to be compact in an agent's context (at
-most 20 000 bytes, a test says; it ships to other repositories, so it never names `docs/`,
+self-contained reference written to be compact in an agent's context: a
+`SKILL.md` that is loaded whole whenever the skill triggers (at most 6 000
+bytes, a test says), with one complete example, the rules most edits need
+and a table of when to read each of the `references/` (at most 8 000 bytes
+each), which hold every rule and diagnostic code of their topic (it ships to other repositories, so it never names `docs/`,
 `examples/`, `tests/fixtures` or `cargo run`). Neither is generated from
 the other; `tests/docs.rs` holds both to the parser: every fenced
 block must carry an info string, and every `wb` block must parse —

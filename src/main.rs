@@ -78,7 +78,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Manifest { what } => Ok(manifest_command(what)),
         Command::Lsp => lsp_command(),
-        Command::Skill { install } => skill_command(install),
+        Command::Skill { install, out } => skill_command(install, out.as_deref()),
         Command::Serve { target, port, host } => serve_command(target.as_deref(), host, port),
     }
 }
@@ -90,16 +90,16 @@ fn init_command(dir: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Print the skill to stdout or, given a harness, install it under the
-/// current directory and name the file written on stderr.
-fn skill_command(install: Option<Harness>) -> Result<ExitCode> {
+/// Print the skill to stdout or, given a harness or a directory, write its
+/// files there and name them on stderr.
+fn skill_command(install: Option<Harness>, out: Option<&Path>) -> Result<ExitCode> {
     let skill = Skill::current();
-    match install {
-        None => print_stdout(skill.as_str()).context("writing the skill to stdout")?,
-        Some(harness) => {
-            let path = harness.install_path();
-            skill.install(path)?;
-            eprintln!("wrote {}", path.display());
+    match install.map(Harness::install_dir).or(out) {
+        None => print_stdout(&skill.to_string()).context("writing the skill to stdout")?,
+        Some(dir) => {
+            for path in skill.install(dir)? {
+                eprintln!("wrote {}", path.display());
+            }
         }
     }
     Ok(ExitCode::SUCCESS)

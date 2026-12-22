@@ -98,16 +98,16 @@ impl From<ExportFormat> for export::Format {
 /// An agent harness `skill --install` can install the skill for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Harness {
-    /// Claude Code: `.claude/skills/wirebug-dsl/SKILL.md`.
+    /// Claude Code: `.claude/skills/wirebug-dsl/`.
     Claude,
 }
 
 impl Harness {
-    /// Where this harness looks for the skill, relative to the directory
-    /// it runs in.
-    pub fn install_path(self) -> &'static Path {
+    /// The directory this harness looks for the skill in, relative to the
+    /// one it runs in.
+    pub fn install_dir(self) -> &'static Path {
         match self {
-            Self::Claude => Path::new(".claude/skills/wirebug-dsl/SKILL.md"),
+            Self::Claude => Path::new(".claude/skills/wirebug-dsl"),
         }
     }
 }
@@ -225,14 +225,20 @@ pub enum Command {
     /// Print the agent skill for the .wb language, matching this wirebug's
     /// version, or install it for a coding agent.
     ///
-    /// Without `--install`, writes the skill to stdout and nothing else.
+    /// The skill is a short `SKILL.md` and a `references/` directory it
+    /// links to. Without `--install` or `--out`, writes them all to stdout as
+    /// one text and nothing else.
     Skill {
         /// Write the skill where this agent harness looks for it, under the
         /// current directory (not the project root; no project is needed),
         /// creating missing directories and overwriting an older copy.
-        /// Prints the path written.
+        /// Prints the paths written.
         #[arg(long, value_enum, value_name = "HARNESS")]
         install: Option<Harness>,
+        /// Write the skill's files into this directory instead, for an agent
+        /// harness `--install` does not know.
+        #[arg(long, value_name = "DIR", conflicts_with = "install")]
+        out: Option<PathBuf>,
     },
     /// Serve a project with live reload, re-rendering on every change.
     Serve {

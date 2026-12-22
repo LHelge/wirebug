@@ -9,7 +9,7 @@ use serde_json::Value;
 const MARKETPLACE: &str = ".claude-plugin/marketplace.json";
 const PLUGIN_DIR: &str = "plugin";
 const PLUGIN_MANIFEST: &str = "plugin/.claude-plugin/plugin.json";
-const PLUGIN_SKILL: &str = "plugin/skills/wirebug-dsl/SKILL.md";
+const PLUGIN_SKILL: &str = "plugin/skills/wirebug-dsl";
 const PLUGIN_LSP: &str = "plugin/.lsp.json";
 
 fn repo_path(relative: &str) -> PathBuf {
@@ -24,12 +24,14 @@ fn read_json(relative: &str) -> Value {
 
 #[test]
 fn the_plugin_skill_is_what_this_build_emits() {
-    let shipped = std::fs::read_to_string(repo_path(PLUGIN_SKILL)).expect("plugin skill readable");
-    assert!(
-        shipped == wirebug::skill::Skill::current().as_str(),
-        "{PLUGIN_SKILL} differs from `wirebug skill`: run \
-         `cargo run -- skill > {PLUGIN_SKILL}`"
-    );
+    for (name, text) in wirebug::skill::Skill::current().files() {
+        let shipped = std::fs::read_to_string(repo_path(PLUGIN_SKILL).join(name));
+        assert!(
+            shipped.is_ok_and(|shipped| shipped == text),
+            "{PLUGIN_SKILL}/{name} differs from what `wirebug skill` emits: run \
+             `cargo run -- skill --out {PLUGIN_SKILL}`"
+        );
+    }
 }
 
 #[test]

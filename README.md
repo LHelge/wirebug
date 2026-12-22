@@ -79,11 +79,12 @@ It brings the `wirebug-dsl` skill and runs `wirebug lsp` for `.wb` files, so Cla
 The binary also carries an agent skill: a compact, self-contained reference to the `.wb` language that matches its own version. Install it into the repository that holds your project, from the directory the agent runs in:
 
 ```sh
-wirebug skill --install claude    # writes .claude/skills/wirebug-dsl/SKILL.md
-wirebug skill                     # or print it, for another agent or path
+wirebug skill --install claude    # writes .claude/skills/wirebug-dsl/
+wirebug skill --out <dir>         # or into any directory, for another agent
+wirebug skill                     # or print it all as one text
 ```
 
-`--install` creates the directories it needs and overwrites an older copy, so rerun it after upgrading wirebug; the installed file's frontmatter names the wirebug version that wrote it. Claude Code is the only harness `--install` knows so far; for any other, redirect `wirebug skill` to where it looks.
+`--install` creates the directories it needs and overwrites an older copy, so rerun it after upgrading wirebug; the frontmatter of the installed `SKILL.md` names the wirebug version that wrote it. The skill is a short `SKILL.md`, which is all an agent loads up front, and a `references/` directory it reads from as needed. Claude Code is the only harness `--install` knows so far; for any other, use `--out`.
 
 ## Why
 

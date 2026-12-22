@@ -4,13 +4,15 @@ Text-defined electrical schematics and wiring harnesses: a multi-file `.wb`
 DSL project, rooted at a `wirebug.toml` manifest, is checked and rendered to
 SVG/PNG/PDF. `README.md` is the user-facing intro; the language itself is
 specified in `docs/`, and summed up for agents in the `wirebug-dsl` skill,
-whose source is `skill/SKILL.md`. `.claude/skills/wirebug-dsl/SKILL.md` is
-only its install output: edit the source, then run
+whose source is `skill/`: a short `SKILL.md` (loaded whole into an agent's
+context, so keep it to what most edits need) and the `references/` it links
+to for the rest. `.claude/skills/wirebug-dsl/` is only its install output: edit
+the source, then run
 `cargo run -- skill --install claude` (a test fails while the two differ).
 The Claude Code plugin in `plugin/` (offered by the marketplace in
 `.claude-plugin/marketplace.json`) ships the skill too, as
-`plugin/skills/wirebug-dsl/SKILL.md`: regenerate it with
-`cargo run -- skill > plugin/skills/wirebug-dsl/SKILL.md` (`tests/plugin.rs`
+`plugin/skills/wirebug-dsl/`: regenerate it with
+`cargo run -- skill --out plugin/skills/wirebug-dsl` (`tests/plugin.rs`
 fails while it differs from what the build emits, version stamp included).
 
 This file holds the rules for working on the codebase. **How the application
@@ -220,7 +222,7 @@ cargo run -- serve examples --port 3000   # then open http://localhost:3000
 # the language server runs over stdio — editors spawn it, not humans
 cargo run -- lsp
 
-# print the agent skill, or reinstall this repository's copy after editing skill/SKILL.md
+# print the agent skill, or reinstall this repository's copy after editing skill/
 cargo run -- skill
 cargo run -- skill --install claude
 
@@ -257,7 +259,7 @@ into the binary), then, in order:
    `wirebug manifest version` (prints `vX.Y.Z`).
 2. `editors/vscode/package.json` `version`.
 3. `plugin/.claude-plugin/plugin.json` `version`, then regenerate the
-   plugin's skill (`cargo run -- skill > plugin/skills/wirebug-dsl/SKILL.md`)
+   plugin's skill (`cargo run -- skill --out plugin/skills/wirebug-dsl`)
    so its stamp names the new version. `tests/plugin.rs` fails until both
    match `Cargo.toml`. Users get the new plugin from the default branch
    (`/plugin marketplace update wirebug`), not from the release.

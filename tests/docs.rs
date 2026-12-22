@@ -1,5 +1,5 @@
 //! The language reference (`docs/`) and the agent skill's source
-//! (`skill/SKILL.md`) show only `.wb` code the parser accepts, and this
+//! (`skill/`) show only `.wb` code the parser accepts, and this
 //! repository's own installed skill is what `wirebug skill --install claude`
 //! writes.
 //!
@@ -35,9 +35,11 @@ use wirebug::dsl::span::FileId;
 
 const DOCS_DIR: &str = "docs";
 const SKILL: &str = "skill/SKILL.md";
+/// The skill's source: [`SKILL`] and the references it links to.
+const SKILL_DIR: &str = "skill";
 /// Where `wirebug skill --install claude` puts the skill, so this
 /// repository's own agents read it.
-const INSTALLED_SKILL: &str = ".claude/skills/wirebug-dsl/SKILL.md";
+const INSTALLED_SKILL: &str = ".claude/skills/wirebug-dsl";
 
 /// What a `wb` block holds, and so what it is wrapped in to parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,13 +220,13 @@ fn every_wb_block_in_the_reference_parses() {
 
 #[test]
 fn every_wb_block_in_the_skill_parses() {
-    assert_blocks_parse(&[repo_path(SKILL)]);
+    assert_blocks_parse(&markdown_files(&repo_path(SKILL_DIR)));
 }
 
 #[test]
 fn every_wb_block_in_the_reference_and_the_skill_formats_faithfully() {
     let mut files = markdown_files(&repo_path(DOCS_DIR));
-    files.push(repo_path(SKILL));
+    files.extend(markdown_files(&repo_path(SKILL_DIR)));
     let mut problems = Vec::new();
     let mut formatted = 0;
     for path in &files {
@@ -251,7 +253,7 @@ fn every_wb_block_in_the_reference_and_the_skill_formats_faithfully() {
 fn skill_does_not_point_at_this_repository() {
     // The skill is installed into other repositories, where none of these
     // exist.
-    let skill = std::fs::read_to_string(repo_path(SKILL)).expect("skill readable");
+    let skill = read_all(&markdown_files(&repo_path(SKILL_DIR))).concat();
     for pointer in ["docs/", "examples/", "tests/fixtures", "cargo run"] {
         assert!(
             !skill.contains(pointer),
@@ -273,24 +275,39 @@ fn without_version_line(skill: &str) -> String {
 
 #[test]
 fn the_installed_skill_is_the_install_output_of_the_source() {
-    let installed =
-        std::fs::read_to_string(repo_path(INSTALLED_SKILL)).expect("installed skill readable");
-    assert!(
-        without_version_line(&installed)
-            == without_version_line(wirebug::skill::Skill::current().as_str()),
-        "{INSTALLED_SKILL} differs from {SKILL}: edit {SKILL}, then run \
-         `cargo run -- skill --install claude`"
-    );
+    for (name, text) in wirebug::skill::Skill::current().files() {
+        let installed = std::fs::read_to_string(repo_path(INSTALLED_SKILL).join(name));
+        assert!(
+            installed.is_ok_and(|i| without_version_line(&i) == without_version_line(text)),
+            "{INSTALLED_SKILL}/{name} differs from {SKILL_DIR}/{name}: edit the source, then \
+             run `cargo run -- skill --install claude`"
+        );
+    }
 }
 
 #[test]
 fn skill_fits_its_context_budget() {
-    // The skill is loaded whole into an agent's context whenever a `.wb`
-    // file is touched.
-    let bytes = std::fs::metadata(repo_path(SKILL))
-        .expect("skill readable")
-        .len();
-    assert!(bytes <= 20_000, "the skill is {bytes} bytes, over 20 000");
+    // `SKILL.md` is loaded whole into an agent's context whenever a `.wb`
+    // file is touched, a reference only for its topic.
+    for (name, text) in wirebug::skill::Skill::current().files() {
+        let budget = if name == "SKILL.md" { 6_000 } else { 8_000 };
+        let bytes = text.len();
+        assert!(bytes <= budget, "{name} is {bytes} bytes, over {budget}");
+    }
+}
+
+#[test]
+fn skill_md_links_every_reference_and_each_is_shipped() {
+    let main = std::fs::read_to_string(repo_path(SKILL)).expect("skill readable");
+    let shipped: BTreeSet<PathBuf> = wirebug::skill::Skill::current()
+        .files()
+        .map(|(name, _)| repo_path(SKILL_DIR).join(name))
+        .collect();
+    let written: BTreeSet<PathBuf> = markdown_files(&repo_path(SKILL_DIR)).into_iter().collect();
+    assert_eq!(shipped, written, "the binary embeds every file of skill/");
+    for (name, _) in wirebug::skill::REFERENCES {
+        assert!(main.contains(&format!("]({name})")), "{SKILL} links {name}");
+    }
 }
 
 /// A keyword list: its words, and whether the paragraph before it labels
@@ -425,7 +442,7 @@ fn the_reference_and_the_skill_list_exactly_the_lexers_keywords() {
     let mut problems = keyword_list_problems("docs/", &docs);
     problems.extend(keyword_list_problems(
         "the skill",
-        &read_all(&[repo_path(SKILL)]),
+        &read_all(&markdown_files(&repo_path(SKILL_DIR))),
     ));
     assert!(problems.is_empty(), "\n{}\n", problems.join("\n"));
 }
