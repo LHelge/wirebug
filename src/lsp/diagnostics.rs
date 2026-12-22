@@ -400,8 +400,8 @@ mod tests {
         assert_eq!(first.message, "first titled here");
     }
 
-    /// A port and an instance declared in two fragment files: each error is
-    /// on the repeat and points at the first declaration in its own file.
+    /// A name of each kind declared in two fragment files: each error is on the
+    /// repeat and points at the first declaration in its own file.
     #[test]
     fn a_name_declared_in_two_fragment_files_relates_the_first_in_its_file() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -410,12 +410,13 @@ mod tests {
             dir.path(),
             "main.wb",
             "fragment \"loom.wb\";\n\n\ncomponent Lamp { }\ncomponent Root {\n    \
-             horn: Lamp;\n    pub port gnd \"GND\";\n}\n",
+             horn: Lamp;\n    pub port gnd \"GND\";\n    connector j1 { }\n    cable w1 { }\n}\n",
         );
         let loom = write(
             dir.path(),
             "loom.wb",
-            "use Lamp from \"main.wb\";\nextend Root {\n    horn: Lamp;\n    port gnd \"GND\";\n}\n",
+            "use Lamp from \"main.wb\";\nextend Root {\n    horn: Lamp;\n    port gnd \"GND\";\n    \
+             connector j1 { }\n    cable w1 { }\n}\n",
         );
 
         let (by_uri, _) = check_open_documents([main.clone()].iter(), &Overlay::default());
@@ -425,6 +426,8 @@ mod tests {
         for (code, repeat_line, first_line, message) in [
             ("wirebug::duplicate_instance", 2, 5, "first used here"),
             ("wirebug::duplicate_port", 3, 6, "first declared here"),
+            ("wirebug::duplicate_connector_name", 4, 7, "first used here"),
+            ("wirebug::duplicate_cable_name", 5, 8, "first used here"),
         ] {
             let dup = diags
                 .iter()

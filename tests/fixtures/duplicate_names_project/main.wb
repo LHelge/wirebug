@@ -1,6 +1,6 @@
 // Each name below is declared twice, and the two declarations are in
-// different files: the instance `horn` and the port `gnd` here and in the
-// `loom.wb` fragment, the component `Lamp` and the connector type `Plug`
+// different files: the instance `horn`, the port `gnd`, the connector `j1`
+// and the cable `w1` here and in the `loom.wb` fragment, the component `Lamp` and the connector type `Plug`
 // in the two files under `components/` that define both. `check` reports
 // each repeat in its file, and the first declaration in its own.
 use Lamp from "components/lamp.wb";
@@ -16,5 +16,9 @@ component Vehicle {
 
     connector j1: Plug {
         port feed "FEED" pin 1;
+    }
+
+    cable w1 "Horn feed" {
+        wire red 1 [feed, horn.pwr];
     }
 }
