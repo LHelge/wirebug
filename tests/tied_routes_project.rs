@@ -93,8 +93,8 @@ fn a_wire_goes_round_the_far_box_on_the_east_or_under_it() {
     assert!(side.iter().any(|&(_, y)| y > 0.0), "{side:?}");
 }
 
-/// Of two routes as good in themselves a wire takes the one that crosses
-/// fewer of the others, those routed after it too.
+/// A wire is weighed against the wires routed after it too: it takes a
+/// longer way round a box to cross fewer of them.
 #[test]
 fn a_wire_goes_round_a_box_on_the_side_a_later_wire_leaves_free() {
     let rendered = render(&design());
@@ -103,7 +103,27 @@ fn a_wire_goes_round_a_box_on_the_side_a_later_wire_leaves_free() {
         .find(|(filename, _)| filename == "stacked_beside.svg")
         .expect("view rendered");
     let [round, beside] = wire_points(svg).try_into().expect("two wires");
-    assert!(beside.iter().all(|&(x, _)| x > 0.0), "{beside:?}");
-    assert!(round.iter().all(|&(x, _)| x <= 0.0), "{round:?}");
-    assert!(round.iter().any(|&(x, _)| x < 0.0), "{round:?}");
+    assert!(beside.iter().all(|&(x, _)| x < 0.0), "{beside:?}");
+    assert!(round.iter().all(|&(x, _)| x >= 0.0), "{round:?}");
+    assert!(round.iter().any(|&(x, _)| x > 20.0), "{round:?}");
+}
+
+/// Meeting another net's wire at its corner costs as much as crossing it
+/// elsewhere, so no wire goes out of its way to do so.
+#[test]
+fn a_wire_crosses_a_shared_rail_beside_the_boxes_not_at_its_far_corner() {
+    let rendered = render(&design());
+    let (_, svg) = rendered
+        .iter()
+        .find(|(filename, _)| filename == "shared_rail.svg")
+        .expect("view rendered");
+    let wires = wire_points(svg);
+    let [first, _, back] = &wires[..] else {
+        panic!("three wires: {wires:?}");
+    };
+    // Each turns within three grid steps of the boxes' ports.
+    for wire in [first, back] {
+        let port = wire[0].0;
+        assert!(wire.iter().all(|&(x, _)| x <= port + 60.0), "{wire:?}");
+    }
 }

@@ -139,22 +139,13 @@ impl Ovg {
         Some(nodes)
     }
 
-    /// The nodes strictly inside the run from `a` to `b`, both on grid
-    /// lines or between two.
-    pub(super) fn nodes_between(&self, a: Point, b: Point) -> impl Iterator<Item = usize> + '_ {
-        let inside = |lines: &[f64], from: f64, to: f64| {
+    /// The nodes on the run from `a` to `b`, its ends included.
+    pub(super) fn nodes_on(&self, a: Point, b: Point) -> impl Iterator<Item = usize> + '_ {
+        let on = |lines: &[f64], from: f64, to: f64| {
             let (low, high) = (from.min(to), from.max(to));
-            lines.partition_point(|&v| v < low + EPS)..lines.partition_point(|&v| v < high - EPS)
+            lines.partition_point(|&v| v < low - EPS)..lines.partition_point(|&v| v < high + EPS)
         };
-        let on = |lines: &[f64], v: f64| {
-            lines.partition_point(|&l| l < v - EPS)..lines.partition_point(|&l| l < v + EPS)
-        };
-        let (columns, rows) = if Dir::between(a, b).is_level() {
-            (inside(&self.xs, a.x, b.x), on(&self.ys, a.y))
-        } else {
-            (on(&self.xs, a.x), inside(&self.ys, a.y, b.y))
-        };
-        self.block(columns, rows)
+        self.block(on(&self.xs, a.x, b.x), on(&self.ys, a.y, b.y))
     }
 
     /// The steps, each one way as `(from, to, direction)`, that any part of

@@ -242,17 +242,9 @@ impl Router {
         gap: f64,
     ) -> Result<Routed, Unrouted> {
         let Graph { ovg, tolls } = &self.graph;
-        // Crossing a wire of its own net costs a wire nothing: it is a joint
-        // either way.
         let against = |wire: usize, others: &[Vec<Point>]| {
             let mut tolls = tolls.clone();
-            for (_, other) in others
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| nets[i] != nets[wire])
-            {
-                tolls.cross(ovg, other);
-            }
+            tolls.cross_others(ovg, others, nets, nets[wire]);
             tolls
         };
         let mut raws: Vec<RawRoute> = Vec::with_capacity(pairs.len());
@@ -273,7 +265,7 @@ impl Router {
         // Each wire was weighed against those before it only. Now that all
         // are there, one that pays a toll is routed again, once, and takes
         // the new route if it is the cheaper: so of routes as good in
-        // themselves it has the one that crosses the fewest wires.
+        // themselves it has the one that crosses the fewest nets.
         for (wire, &ends) in pairs.iter().enumerate() {
             let tolls = against(wire, &routed);
             let Some(search) = self.search(ovg, &tolls, ends) else {

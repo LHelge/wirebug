@@ -324,11 +324,8 @@ impl<'a> Mend<'a> {
         }
         self.reroutes.set(self.reroutes.get() + 1);
         let mut tolls = graph.tolls.clone();
-        for (i, raw) in raws.iter().enumerate() {
-            if self.nets[i] != self.nets[moved] {
-                tolls.cross(&graph.ovg, &raw.corners(&graph.ovg));
-            }
-        }
+        let wires: Vec<Vec<Point>> = raws.iter().map(|raw| raw.corners(&graph.ovg)).collect();
+        tolls.cross_others(&graph.ovg, &wires, self.nets, self.nets[moved]);
         for wire in shunned {
             tolls.shun(&graph.ovg, wire);
         }
@@ -589,7 +586,7 @@ mod tests {
 
     #[test]
     fn crossed_wires_with_no_room_to_part_are_named() {
-        assert_eq!(swapped(3.0, [0, 1]).shared, [(0, 1)]);
+        assert_eq!(swapped(2.0, [0, 1]).shared, [(0, 1)]);
     }
 
     #[test]
