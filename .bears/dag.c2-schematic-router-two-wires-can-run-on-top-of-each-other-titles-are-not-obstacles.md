@@ -1,10 +1,10 @@
 ---
-id: aef
+id: dag.c2
 title: "Schematic router: two wires can run on top of each other; titles are not obstacles"
 status: open
 priority: P1
 created: "2026-11-21T12:23:29.816043246Z"
-updated: "2026-11-21T15:37:56.936005349Z"
+updated: "2026-12-22T15:51:52.578882511Z"
 tags:
   - render
   - schematic

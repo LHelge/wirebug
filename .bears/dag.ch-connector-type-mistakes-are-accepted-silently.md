@@ -1,10 +1,10 @@
 ---
-id: b9k
+id: dag.ch
 title: "`connector_type` mistakes are accepted silently"
 status: open
 priority: P2
 created: "2026-11-21T19:37:59.767217107Z"
-updated: "2026-11-21T19:37:59.767217107Z"
+updated: "2026-12-22T15:51:52.630165413Z"
 tags:
   - dsl
   - check

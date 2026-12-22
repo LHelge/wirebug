@@ -1,10 +1,10 @@
 ---
-id: ubt
+id: dag.4e
 title: "Harness: a conductor between two connectors in the same column is hidden behind the boxes"
 status: open
 priority: P2
 created: "2026-11-21T19:33:27.400381538Z"
-updated: "2026-11-21T19:36:34.002551483Z"
+updated: "2026-12-22T15:51:52.595460302Z"
 tags:
   - render
   - harness
