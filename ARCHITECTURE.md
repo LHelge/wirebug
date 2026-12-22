@@ -1149,7 +1149,13 @@ conductor leaves its component and the wire list could not tell what
 carries it on (it joins the wires it can, so an ordinary wire-through
 reads as the pin it ends on), so it
 is marked, `→ Vehicle.loom.out (leaves Loom)`, falling back to
-`→ out (leaves Loom)` — never shown as an ordinary destination. The swatch
+`→ out (leaves Loom)` — never shown as an ordinary destination. A joined
+conductor's colour and gauge are the wire list's, so the outermost
+wire's, while the component's other views draw its own wire as declared:
+where `CavityConductor.differences` has another colour or gauge, the
+gauge cell adds it with the declaring component's type
+(`rows::Otherwise`, `1mm² (OG 4mm² in Loom)`; same `pin-gauge` text, in the
+column that is never cut). The swatch
 (`swatch`) is painted as the harness paints a strand — `WireColor::css`
 for the base, `WireColor::tracer` as a stripe — with the authored colour
 as `data-color` in every mode; it is a `<path>`, since `.pinout rect`
