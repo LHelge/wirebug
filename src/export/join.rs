@@ -216,9 +216,10 @@ impl<'d> Joints<'d> {
     /// route that only leaves a part, only enters it, or leaves it and comes
     /// back in ends inside it instead.
     fn in_parts(&self, route: &Route) -> Vec<usize> {
-        // A loop is entered anywhere, so twice round has each component's
-        // entry before its exit.
-        let sites = route.sites.repeat(if route.closed { 2 } else { 1 });
+        // Once round is enough for a loop too: it starts at its first
+        // segment in source order, which its outermost component declares,
+        // so every component inside that is entered before it is left.
+        let sites = &route.sites;
         let mut found = Vec::new();
         // The place of the first segment inside each component entered and
         // not left: components nest, so the last entered is left first.
@@ -919,6 +920,55 @@ component Pass {
         );
     }
 
+    /// A part that two wires in series go straight through.
+    const UNIT: &str = "component Unit { part: \"U-1\"; pub port in \"IN\"; pub port out \"OUT\"; a: Pass; b: Pass;\n\
+         wire red 1 [in, a.p]; wire red 1 [a.q, b.p]; wire red 1 [b.q, out]; }";
+
+    #[test]
+    fn a_loop_through_two_parts_side_by_side_is_cut_inside_each() {
+        let design = design_with(
+            UNIT,
+            "component Car { u: Unit; v: Unit;\n\
+             wire red 1 [v.out, u.in]; wire red 1 [u.out, v.in]; }\n",
+        );
+        assert_eq!(
+            rows(&design),
+            [
+                "Car: Car.v.b.q -> Car.u.a.p via Car.v.out via Car.u.in",
+                "Car: Car.u.b.q -> Car.v.a.p via Car.u.out via Car.v.in",
+                "Car.u: Car.u.a.q -> Car.u.b.p",
+                "Car.u.a: Car.u.a.p -> Car.u.a.q",
+                "Car.u.b: Car.u.b.p -> Car.u.b.q",
+                "Car.v: Car.v.a.q -> Car.v.b.p",
+                "Car.v.a: Car.v.a.p -> Car.v.a.q",
+                "Car.v.b: Car.v.b.p -> Car.v.b.q",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_loop_inside_a_nested_component_is_cut_at_the_part_in_it() {
+        // The box is a part too, but the loop never leaves it.
+        let design = design_with(
+            &format!(
+                "{UNIT}\ncomponent Box {{ part: \"B-1\"; u: Unit; wall: Pass;\n\
+                 wire red 1 [u.out, wall.p]; wire red 1 [wall.q, u.in]; }}"
+            ),
+            "component Car { box: Box; dev: Dev; wire red 1 [dev.a, dev.b]; }\n",
+        );
+        assert_eq!(
+            rows(&design),
+            [
+                "Car: Car.dev.a -> Car.dev.b",
+                "Car.box: Car.box.u.b.q -> Car.box.u.a.p via Car.box.u.out \
+                 via Car.box.wall.p via Car.box.wall.q via Car.box.u.in",
+                "Car.box.u: Car.box.u.a.q -> Car.box.u.b.p",
+                "Car.box.u.a: Car.box.u.a.p -> Car.box.u.a.q",
+                "Car.box.u.b: Car.box.u.b.p -> Car.box.u.b.q",
+            ]
+        );
+    }
+
     #[test]
     fn a_loop_through_a_part_is_cut_inside_it_and_joined_outside() {
         // Whichever way round the car's wires are declared: the walk starts
@@ -934,8 +984,7 @@ component Pass {
             ),
         ] {
             let design = design_with(
-                "component Unit { part: \"U-1\"; pub port in \"IN\"; pub port out \"OUT\"; a: Pass; b: Pass;\n\
-                 wire red 1 [in, a.p]; wire red 1 [a.q, b.p]; wire red 1 [b.q, out]; }",
+                UNIT,
                 &format!("component Car {{ u: Unit; wall: Pass; {outside} }}\n"),
             );
             assert_eq!(
