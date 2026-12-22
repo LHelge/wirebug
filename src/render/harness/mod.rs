@@ -1734,6 +1734,34 @@ component sys {
         layouts
     }
 
+    /// The canvas keeps its margin round every loose wire's label, on all
+    /// four sides, whatever the label's length.
+    #[test]
+    fn every_fixture_loose_wire_label_is_within_the_canvas_margin() {
+        const EPS: f64 = 1e-6;
+        let mut labels = 0;
+        for (name, layout) in fixture_harness_layouts() {
+            let vb = layout.viewbox(false);
+            for wire in &layout.loose {
+                let label = wire.annotation_bounds();
+                let text = wire.annotation();
+                let (right, bottom) = (label.origin.x + label.width, label.origin.y + label.height);
+                assert!(label.origin.x >= vb.x + SVG_MARGIN - EPS, "{name}: {text}");
+                assert!(label.origin.y >= vb.y + SVG_MARGIN - EPS, "{name}: {text}");
+                assert!(
+                    right <= vb.x + vb.width - SVG_MARGIN + EPS,
+                    "{name}: {text}"
+                );
+                assert!(
+                    bottom <= vb.y + vb.height - SVG_MARGIN + EPS,
+                    "{name}: {text}"
+                );
+                labels += 1;
+            }
+        }
+        assert!(labels > 0, "the fixtures draw loose wires");
+    }
+
     /// No harness text runs past the box (or the lane) it is drawn in: not
     /// as the renderer measures it, which is what sizes the boxes, and not
     /// as PNG and PDF draw it in the bundled DejaVu Sans.

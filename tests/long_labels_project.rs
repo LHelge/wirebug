@@ -30,12 +30,28 @@ fn design() -> Design {
     report.design.expect("a design")
 }
 
+fn view_svg(title: &str) -> String {
+    render_views(&design(), SvgMode::Standalone)
+        .into_iter()
+        .map(|view| view.expect("view renders"))
+        .find(|view| view.title == title)
+        .unwrap_or_else(|| panic!("view {title:?}"))
+        .svg
+}
+
 fn harness_svg() -> String {
-    let views = render_views(&design(), SvgMode::Standalone);
-    let [Ok(view)] = views.as_slice() else {
-        panic!("one rendered view");
-    };
-    view.svg.clone()
+    view_svg("Rear lighting")
+}
+
+/// The numeric value of attribute `name` on the last `<text>` before `end`.
+fn text_attribute(svg: &str, end: usize, name: &str) -> f64 {
+    let element = svg[..end].rfind("<text").expect("a text element");
+    svg[element..end]
+        .split(&format!(" {name}=\""))
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("a numeric {name}"))
 }
 
 /// The width of the box (a connector's table or a cable's box) that draws
@@ -93,4 +109,27 @@ fn a_long_cable_type_fits_its_cable_box() {
         "Shielded twisted pair, halogen-free, 105 °C · 2.5 m · ×2 · shielded",
     );
     assert!(width >= drawn + 2.0 * PAD, "{width}");
+}
+
+/// Regression: the canvas was sized without the loose wires' labels, so one
+/// near the edge of the view and wider than the margin was cut off.
+#[test]
+fn a_long_loose_wire_label_at_the_edge_stays_on_the_canvas() {
+    let svg = view_svg("Side markers");
+    let label = "SIDE MARKER LAMP COMMON GROUND RETURN TO THE REAR CROSS MEMBER";
+    let at = svg.find(label).expect("the label is drawn whole");
+    let centre = text_attribute(&svg, at, "x");
+    // In DejaVu Sans at 9 px a capital is at least 5 px wide on average.
+    let half = label.len() as f64 * 5.0 / 2.0;
+    let viewbox: Vec<f64> = svg
+        .split("viewBox=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("a viewBox")
+        .split_whitespace()
+        .map(|n| n.parse().expect("a number"))
+        .collect();
+    let (left, right) = (viewbox[0], viewbox[0] + viewbox[2]);
+    assert!(left <= centre - half, "{left} {centre} {half}");
+    assert!(right >= centre + half, "{right} {centre} {half}");
 }

@@ -1209,7 +1209,8 @@ impl HarnessLayout {
             .nodes
             .iter()
             .map(ConnectorNode::bounds)
-            .chain(self.splices.iter().map(|s| s.bounds));
+            .chain(self.splices.iter().map(|s| s.bounds))
+            .chain(self.loose.iter().map(LooseWire::annotation_bounds));
         for b in boxes {
             grow(b.origin);
             grow(Point::new(b.origin.x + b.width, b.origin.y + b.height));

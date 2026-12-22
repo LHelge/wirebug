@@ -3,7 +3,9 @@
 // a long bold title (the lamp's), a long description line (the BCM's), long
 // pin labels, a ganged pin list, a long cable type, a long screen label, and
 // a splice with a long name, label and part. Every box is sized from the
-// font's own widths, so each text stays inside it.
+// font's own widths, so each text stays inside it. In a view of two connectors
+// stacked one above the other, a loose wire's label is wider than they are,
+// and the drawing makes room for it.
 
 component Vehicle {
     bcm:  Controller "BCM";
@@ -26,6 +28,10 @@ component Vehicle {
     wire black 0.5 "LAMP GROUND RETURN" [stop.gnd, sp_rear_ground_return];
     wire black 1   "GND" [sp_rear_ground_return, bcm.gnd];
 
+    left:  Marker "Left";
+    right: Marker "Right";
+    wire black 0.5 "SIDE MARKER LAMP COMMON GROUND RETURN TO THE REAR CROSS MEMBER" [left.gnd, right.gnd];
+
     component Controller {
         connector x1 "Body controller, rear lighting connector" {
             pub port stop_out   "STOP OUT"   pin 1;
@@ -42,10 +48,21 @@ component Vehicle {
             pub port gnd     "LAMP GROUND"               pin 3;
         }
     }
+
+    component Marker {
+        connector x1 "Marker 1p" {
+            pub port gnd "GND" pin 1;
+        }
+    }
 }
 
 view harness "Rear lighting" {
     include bcm.x1                at (0, 0);
     include stop.x1               at (90, 0);
     include sp_rear_ground_return at (45, 14);
+}
+
+view harness "Side markers" {
+    include left.x1  at (0, 0);
+    include right.x1 at (0, 14);
 }
