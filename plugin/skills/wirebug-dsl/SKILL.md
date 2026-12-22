@@ -2,7 +2,7 @@
 name: wirebug-dsl
 description: "Use when writing, editing, reviewing or discussing wirebug files (.wb), a text language for electrical schematics and wiring harnesses, or when designing an electrical system or wiring loom as text in a wirebug project."
 metadata:
-  wirebug-version: "0.3.0"
+  wirebug-version: "0.4.0"
 ---
 
 # wirebug DSL
