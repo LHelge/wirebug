@@ -1,0 +1,92 @@
+// Conductors between two connectors one above the other in a column of a
+// harness view, where a curve from pin to pin would run behind their own
+// tables: loose wires in the left-hand and the right-hand column, one past
+// a connector in between, one whose pin another conductor turns the other
+// way, one to a splice, and a cable whose box sits in the column itself.
+
+component Vehicle {
+    ecu:   Module "ECU";
+    fuses: Wide   "Fuse box";
+    lamp:  Module "Lamp";
+    motor: Module "Motor";
+    fan:   Module "Fan";
+
+    // Down the left column: beside each other, and one past the fuse box,
+    // the widest table of the three.
+    wire red         1.5 "SUPPLY" [ecu.a, fuses.a];
+    wire green/white 0.5 "SENSE"  [ecu.b, fuses.b];
+    wire blue        0.5 "WAKE"   [ecu.c, lamp.c];
+
+    // One rail across the drawing, then down the right column.
+    wire black 1.5 "GND" [ecu.d, motor.d, fan.d];
+
+    // The right column's own wire.
+    wire yellow 0.5 "TACHO" [motor.a, fan.a];
+    cable feed "Feed" { wire red 2.5 "FEED" [ecu.e, motor.e]; }
+
+    // Off in opposite directions: `mid.a` goes left, `low.a` goes right.
+    left:  Module "Left";
+    mid:   Module "Middle";
+    low:   Module "Lower";
+    right: Module "Right";
+    wire white 0.5 "TO LEFT"  [mid.a, left.a];
+    wire white 0.5 "TO RIGHT" [low.a, right.a];
+    wire pink  0.5 "LINK"     [mid.a, low.a];
+
+    // A splice under the connector it joins.
+    splice sp "Joint";
+    wire brown 1 "TO JOINT"   [mid.b, sp];
+    wire brown 1 "FROM JOINT" [sp,    right.b];
+
+    // A column on its own: its cable's box is between the connectors.
+    top:    Wide   "Top";
+    bottom: Module "Bottom";
+    cable bus "Bus" {
+        twisted {
+            wire white/blue 0.5 "H" [top.a,    bottom.a];
+            wire white/red  0.5 "L" [bottom.b, top.b];
+        }
+    }
+    wire grey 0.5 "A WIRE WITH A LABEL FAR LONGER THAN THE WAY IT RUNS FROM PIN TO PIN" [top.c, bottom.c];
+
+    component Module {
+        connector x1 "5p" {
+            pub port a "A" pin 1;
+            pub port b "B" pin 2;
+            pub port c "C" pin 3;
+            pub port d "D" pin 4;
+            pub port e "E" pin 5;
+        }
+    }
+
+    component Wide {
+        connector x1 "5p, a housing with a long description" {
+            pub port a "A" pin 1;
+            pub port b "B" pin 2;
+            pub port c "C" pin 3;
+            pub port d "D" pin 4;
+            pub port e "E" pin 5;
+        }
+    }
+}
+
+view harness "Two columns" {
+    include ecu.x1   at (0, 0);
+    include fuses.x1 at (1, 11);
+    include lamp.x1  at (0, 20);
+    include motor.x1 at (34, 0);
+    include fan.x1   at (35, 14);
+}
+
+view harness "Opposite sides" {
+    include left.x1  at (0, 0);
+    include mid.x1   at (20, 0);
+    include low.x1   at (20, 12);
+    include right.x1 at (40, 12);
+    include sp       at (21, 18);
+}
+
+view harness "One column" {
+    include top.x1    at (0, 0);
+    include bottom.x1 at (0, 20);
+}

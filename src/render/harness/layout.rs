@@ -11,7 +11,10 @@
 //! declared cables stack along it as boxes, and wires run pin → cable → pin.
 //! A loose wire runs pin → pin, unless that curve would meet a cable box:
 //! then it runs through a lane of its own on the spine, stacked with the
-//! boxes, so it never passes behind one. Each subject wire is chain-decomposed
+//! boxes, so it never passes behind one. A conductor between two nodes one
+//! above the other in a column would run behind their own tables, so it is
+//! led round them instead, in a lane beside the column
+//! ([`Detour`]). Each subject wire is chain-decomposed
 //! into consecutive pairs (`[a, b, c]` → `a–b, b–c`), its
 //! [`HarnessConductor`]s; a pair is kept only when both ends land on
 //! *included* connectors and the view `exclude`s neither its cable nor a pin
@@ -30,6 +33,7 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 
 use super::bezier::{Cubic, FLEX, flex};
+use super::column::{ColumnRouter, Detour, DetourEnd, Run};
 use super::draw::wire_annotation;
 use super::{
     BADGE_INSET, BADGE_SIZE, BRAID_SECTION, CABLE_GAP, CABLE_LABEL_FONT, CABLE_LABEL_PAD,
@@ -182,17 +186,35 @@ impl ConnectorNode {
 }
 
 /// A loose wire (one not in a declared cable), resolved to its two attach
-/// points. Drawn as a single bezier pin to pin, unless that curve (or its
-/// annotation) would meet a cable box: then, when the wire crosses the
-/// spine, it runs through a [`Lane`] of its own there instead.
+/// points and the way it runs between them.
 pub(super) struct LooseWire {
     pub(super) from: Point,
     pub(super) to: Point,
     pub(super) color: WireColor,
     pub(super) gauge: f64,
     pub(super) label: Option<String>,
-    /// The wire's straight run on the spine, when it has one.
-    pub(super) lane: Option<Lane>,
+    pub(super) route: LooseRoute,
+}
+
+/// The way a [`LooseWire`] runs from end to end.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum LooseRoute {
+    /// One bezier pin to pin.
+    Direct,
+    /// Through a lane on the spine: its direct curve (or its annotation)
+    /// would meet a cable box there.
+    Spine(Lane),
+    /// Beside a column: its ends sit one above the other, and its direct
+    /// curve would run behind their boxes.
+    Column(Detour),
+}
+
+/// Where a wire's annotation is written: its text's centre, on the
+/// baseline, and whether it is turned to read upward along a vertical run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct AnnotationSpot {
+    pub(super) at: Point,
+    pub(super) upward: bool,
 }
 
 /// A loose wire's straight run through the spine: a row of the spine's
@@ -223,12 +245,15 @@ const WIRE_HALF_WIDTH: f64 = 2.0;
 const CURVE_SAMPLES: u32 = 64;
 
 impl LooseWire {
-    /// The curves the wire is drawn as, in order: one flex pin to pin, or,
-    /// through its lane, a lead-in flex, the straight run (a flat cubic)
-    /// and a lead-out flex — the shape a cable strand takes, with no box.
+    /// The curves the wire is drawn as, in order: one flex pin to pin; or,
+    /// through its lane on the spine, a lead-in flex, the straight run (a
+    /// flat cubic) and a lead-out flex — the shape a cable strand takes,
+    /// with no box; or its detour beside a column.
     pub(super) fn curves(&self) -> Vec<Cubic> {
-        let Some(lane) = self.lane else {
-            return vec![flex(self.from, self.to, FLEX)];
+        let lane = match &self.route {
+            LooseRoute::Direct => return vec![flex(self.from, self.to, FLEX)],
+            LooseRoute::Column(detour) => return detour.curves(),
+            LooseRoute::Spine(lane) => lane,
         };
         let (left, right) = if self.from.x <= self.to.x {
             (self.from, self.to)
@@ -246,16 +271,39 @@ impl LooseWire {
         ]
     }
 
-    /// Where the wire's annotation is anchored (its text's centre on the
-    /// baseline): over the middle of its lane's run, as a cable strand's is
-    /// over its row, or over the midpoint of its single curve.
-    pub(super) fn annotation_at(&self) -> Point {
-        match self.lane {
-            Some(lane) => Point::new((lane.left + lane.right) / 2.0, lane.y - 4.0),
-            None => {
+    /// Where the wire's annotation goes: over the middle of its run on the
+    /// spine or between two boxes, as a cable strand's is over its row;
+    /// along its lane beside a column, clear of the pin rows either end; or
+    /// over the midpoint of its single curve.
+    pub(super) fn annotation_spot(&self) -> AnnotationSpot {
+        let level = |x: f64, y: f64| AnnotationSpot {
+            at: Point::new(x, y),
+            upward: false,
+        };
+        match &self.route {
+            LooseRoute::Direct => {
                 let mid = flex(self.from, self.to, FLEX).point_at(0.5);
-                Point::new(mid.x, mid.y - 2.0)
+                level(mid.x, mid.y - 2.0)
             }
+            LooseRoute::Spine(lane) => level((lane.left + lane.right) / 2.0, lane.y - 4.0),
+            LooseRoute::Column(detour) => match detour.run {
+                Run::Crossing { y, left, right } => level((left + right) / 2.0, y - 4.0),
+                Run::Lane {
+                    x,
+                    top,
+                    bottom,
+                    clear,
+                } => {
+                    let half = CABLE_LABEL_FONT.width(&self.annotation()) / 2.0;
+                    // The annotation is no longer than the run, so the
+                    // bounds only cross by rounding.
+                    let y = clear.min(bottom - half).max(top + half);
+                    AnnotationSpot {
+                        at: Point::new(x - 4.0, y),
+                        upward: true,
+                    }
+                }
+            },
         }
     }
 
@@ -265,23 +313,48 @@ impl LooseWire {
     }
 
     /// The annotation as drawn: in full, or cut short to the room its
-    /// lane's run has.
+    /// run has.
     pub(super) fn annotation(&self) -> String {
         let full = self.full_annotation();
-        match self.lane.and_then(|lane| lane.fit) {
-            Some(width) => CABLE_LABEL_FONT.fit(&full, width).text,
-            None => full,
+        let room = match &self.route {
+            LooseRoute::Direct => None,
+            LooseRoute::Spine(lane) => lane.fit,
+            LooseRoute::Column(detour) => Some(detour.run.room()),
+        };
+        match room {
+            Some(width) if CABLE_LABEL_FONT.width(&full) > width => {
+                CABLE_LABEL_FONT.fit(&full, width).text
+            }
+            _ => full,
         }
     }
 
     /// The box the drawn annotation's text covers, halo included.
     pub(super) fn annotation_bounds(&self) -> Bounds {
-        let at = self.annotation_at();
-        let width = CABLE_LABEL_FONT.width(&self.annotation());
-        Bounds {
-            origin: Point::new(at.x - width / 2.0, at.y - LABEL_ASCENT),
-            width,
-            height: LABEL_ASCENT + LABEL_DESCENT,
+        let AnnotationSpot { at, upward } = self.annotation_spot();
+        let length = CABLE_LABEL_FONT.width(&self.annotation());
+        let across = LABEL_ASCENT + LABEL_DESCENT;
+        if upward {
+            Bounds {
+                origin: Point::new(at.x - LABEL_ASCENT, at.y - length / 2.0),
+                width: across,
+                height: length,
+            }
+        } else {
+            Bounds {
+                origin: Point::new(at.x - length / 2.0, at.y - LABEL_ASCENT),
+                width: length,
+                height: across,
+            }
+        }
+    }
+
+    /// The wire's lane on the spine, when it has one.
+    #[cfg(test)]
+    pub(super) fn lane(&self) -> Option<Lane> {
+        match self.route {
+            LooseRoute::Spine(lane) => Some(lane),
+            _ => None,
         }
     }
 
@@ -329,7 +402,7 @@ impl LooseWire {
     /// the spine at `spine_x`, its annotation cut short if it needs more.
     fn take_lane(&mut self, y: f64, spine_x: f64, width: f64) {
         let fit = (self.annotation_width() > width).then(|| (width - 2.0 * NODE_PAD).max(0.0));
-        self.lane = Some(Lane {
+        self.route = LooseRoute::Spine(Lane {
             y,
             left: spine_x - width / 2.0,
             right: spine_x + width / 2.0,
@@ -460,6 +533,14 @@ pub(super) struct CableStrand {
     pub(super) left_attach: Point,
     /// Connector attach on the box's right side.
     pub(super) right_attach: Point,
+    /// The way in from the left attach, where a direct lead would run
+    /// behind the table it leaves.
+    pub(super) left_detour: Option<Detour>,
+    /// The way out to the right attach, likewise.
+    pub(super) right_detour: Option<Detour>,
+    /// What the strand attaches to on the left and on the right, when the
+    /// two sit in one column.
+    column: Option<[Anchor; 2]>,
     /// World y of this strand's row inside the box.
     pub(super) row_y: f64,
     pub(super) color: WireColor,
@@ -470,6 +551,34 @@ pub(super) struct CableStrand {
     pub(super) group: Option<u32>,
     /// The box row the strand runs in, counted from the top.
     pub(super) row: usize,
+}
+
+impl CableStrand {
+    /// The curves from the left attach to the box's left edge, at
+    /// `box_left`.
+    pub(super) fn lead_in(&self, box_left: f64) -> Vec<Cubic> {
+        match &self.left_detour {
+            Some(detour) => detour.curves(),
+            None => vec![flex(
+                self.left_attach,
+                Point::new(box_left, self.row_y),
+                FLEX,
+            )],
+        }
+    }
+
+    /// The curves from the box's right edge, at `box_right`, to the right
+    /// attach.
+    pub(super) fn lead_out(&self, box_right: f64) -> Vec<Cubic> {
+        match &self.right_detour {
+            Some(detour) => detour.curves(),
+            None => vec![flex(
+                Point::new(box_right, self.row_y),
+                self.right_attach,
+                FLEX,
+            )],
+        }
+    }
 }
 
 /// A shield's drain in a cable box: a row of its own (the screen running
@@ -723,7 +832,7 @@ struct ShieldMark {
 
 /// Where a conductor attaches in the layout: a pin row of a connector node,
 /// or a splice's dot.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Anchor {
     Pin { node: usize, row: usize },
     Splice(usize),
@@ -769,6 +878,107 @@ impl Anchors<'_> {
             Anchor::Splice(splice) => self.splices[splice].centre,
         }
     }
+
+    /// The box `anchor`'s node is drawn in.
+    fn bounds(&self, anchor: Anchor) -> Bounds {
+        match anchor {
+            Anchor::Pin { node, .. } => self.nodes[node].bounds(),
+            Anchor::Splice(splice) => self.splices[splice].bounds,
+        }
+    }
+
+    /// The height of `anchor`, known before its pin's side is.
+    fn attach_y(&self, anchor: Anchor) -> f64 {
+        match anchor {
+            Anchor::Pin { node, row } => self.nodes[node].pins[row].y,
+            Anchor::Splice(splice) => self.splices[splice].centre.y,
+        }
+    }
+
+    /// The x extent a conductor to `anchor` has to stay out of: a table's
+    /// sides, or a splice's dot (its text is drawn over any conductor).
+    fn extent(&self, anchor: Anchor) -> (f64, f64) {
+        match anchor {
+            Anchor::Pin { node, .. } => {
+                let bounds = self.nodes[node].bounds();
+                (bounds.origin.x, bounds.right())
+            }
+            Anchor::Splice(splice) => {
+                let x = self.splices[splice].centre.x;
+                (x - SPLICE_DOT_RADIUS, x + SPLICE_DOT_RADIUS)
+            }
+        }
+    }
+
+    /// The x extent of the column `a` and `b` sit in, one above the other,
+    /// or `None` when a wire between them has a gap to run through.
+    fn shared_column(&self, a: Anchor, b: Anchor) -> Option<(f64, f64)> {
+        let ((a_left, a_right), (b_left, b_right)) = (self.extent(a), self.extent(b));
+        let stroke = 2.0 * WIRE_HALF_WIDTH;
+        (a_left < b_right + stroke && b_left < a_right + stroke)
+            .then(|| (a_left.min(b_left), a_right.max(b_right)))
+    }
+
+    /// `anchor` as the end of a detour whose other end leaves by `other`: a
+    /// pin leaves by the edge it faces, a splice's dot by any side.
+    fn detour_end(&self, anchor: Anchor, other: Side) -> DetourEnd {
+        DetourEnd {
+            at: self.attach(anchor),
+            side: self.side(anchor).unwrap_or(other),
+            bounds: self.bounds(anchor),
+        }
+    }
+
+    /// Whether flexed leads between `anchor` and the cable box `cable` stay
+    /// out of the table `anchor` is on and meet the box at its edges: the
+    /// anchor is beside the box, and a pin faces it.
+    fn leads_clear(&self, anchor: Anchor, cable: &Bounds) -> bool {
+        let x = self.attach(anchor).x;
+        let (before, after) = (x <= cable.origin.x, x >= cable.right());
+        match self.side(anchor) {
+            Some(Side::West) => after,
+            Some(_) => before,
+            None => before || after,
+        }
+    }
+
+    /// The edge a pin faces; a splice has none.
+    fn side(&self, anchor: Anchor) -> Option<Side> {
+        match anchor {
+            Anchor::Pin { node, row } => Some(self.nodes[node].pins[row].side),
+            Anchor::Splice(_) => None,
+        }
+    }
+}
+
+/// Two ends in one column whose sides depend on each other, until
+/// [`HarnessLayout::face_pins`] has settled them.
+struct ColumnLink {
+    /// The conductor's ends.
+    ends: [Anchor; 2],
+    /// Whether they leave by one side (a loose wire, in a lane beside the
+    /// column) or by opposite sides (a cable's conductor, whose box is in
+    /// the column itself: into its left edge and out of its right).
+    same_side: bool,
+    /// The side the first end takes when nothing else decides.
+    fallback: Side,
+}
+
+/// A detour to be laid once every lane's demand is known.
+struct DetourRequest {
+    owner: DetourOwner,
+    from: DetourEnd,
+    to: DetourEnd,
+}
+
+/// What a [`DetourRequest`] is for.
+enum DetourOwner {
+    /// A loose wire, by index.
+    Loose(usize),
+    /// The lead into a strand's box, by cable box and strand index.
+    LeadIn(usize, usize),
+    /// The lead out of it.
+    LeadOut(usize, usize),
 }
 
 /// A pending connection between two anchors, before facing (and thus the
@@ -967,9 +1177,12 @@ impl HarnessLayout {
             Self::build_cable_boxes(&anchors, subject, spine_x, tagged, marks);
         let mut loose = Vec::new();
         let mut crossing = Vec::new();
+        let mut stacked = Vec::new();
         for raw in loose_raws {
             let (from, to) = (anchors.attach(raw.a), anchors.attach(raw.b));
-            if from.x.min(to.x) < spine_x && spine_x < from.x.max(to.x) {
+            if anchors.shared_column(raw.a, raw.b).is_some() {
+                stacked.push((loose.len(), [raw.a, raw.b]));
+            } else if from.x.min(to.x) < spine_x && spine_x < from.x.max(to.x) {
                 let mut pair = [raw.a.node(), raw.b.node()];
                 pair.sort();
                 crossing.push(Crossing {
@@ -984,7 +1197,7 @@ impl HarnessLayout {
                 color: raw.color,
                 gauge: raw.gauge,
                 label: raw.label,
-                lane: None,
+                route: LooseRoute::Direct,
             });
         }
         Self::occupy_spine(
@@ -994,6 +1207,7 @@ impl HarnessLayout {
             &mut loose,
             &crossing,
         );
+        Self::route_columns(&anchors, &mut cable_boxes, &mut loose, &stacked);
         HarnessLayout {
             nodes,
             splices,
@@ -1042,7 +1256,10 @@ impl HarnessLayout {
     /// connector or splice its conductor reaches (East when that is to the
     /// right, West when to the left), voting across the pin's conductors. A
     /// pin with no conductor, or a left/right tie, falls back to the spine
-    /// side. Each node's `facing` is set to the dominant side of its pins.
+    /// side. A conductor to a node in the pin's own column has no such
+    /// direction: a cable's votes for the spine, where its box is, and any
+    /// other follows the pins it links ([`Self::settle_columns`]). Each
+    /// node's `facing` is set to the dominant side of its pins.
     fn face_pins(
         nodes: &mut [ConnectorNode],
         splices: &[SpliceNode],
@@ -1051,30 +1268,69 @@ impl HarnessLayout {
     ) {
         // +1 east / -1 west, summed per (node, pin row) over its conductors.
         let mut votes: HashMap<(usize, usize), i32> = HashMap::new();
+        let mut links = Vec::new();
         {
             let anchors = Anchors { nodes, splices };
             for w in wires {
                 let (ax, bx) = (anchors.centre_x(w.a), anchors.centre_x(w.b));
-                for (anchor, here, there) in [(w.a, ax, bx), (w.b, bx, ax)] {
+                let east = match anchors.shared_column(w.a, w.b) {
+                    None => [bx >= ax, ax >= bx],
+                    Some((left, right))
+                        if w.cable.is_some() && !(left < spine_x && spine_x < right) =>
+                    {
+                        [right <= spine_x; 2]
+                    }
+                    Some((left, right)) => {
+                        let upper_first = anchors.attach_y(w.a) <= anchors.attach_y(w.b);
+                        let same_side = w.cable.is_none();
+                        // A loose wire goes round the side away from the
+                        // spine, where no other conductor runs.
+                        let west = if same_side {
+                            (left + right) / 2.0 < spine_x
+                        } else {
+                            true
+                        };
+                        links.push(ColumnLink {
+                            ends: if upper_first { [w.a, w.b] } else { [w.b, w.a] },
+                            same_side,
+                            fallback: if west { Side::West } else { Side::East },
+                        });
+                        continue;
+                    }
+                };
+                for (anchor, east) in [w.a, w.b].into_iter().zip(east) {
                     if let Anchor::Pin { node, row } = anchor {
-                        *votes.entry((node, row)).or_default() +=
-                            if there >= here { 1 } else { -1 };
+                        *votes.entry((node, row)).or_default() += if east { 1 } else { -1 };
                     }
                 }
             }
         }
+        let spine_side = |node: &ConnectorNode| {
+            if node.centre().x < spine_x {
+                Side::East
+            } else {
+                Side::West
+            }
+        };
+        let mut sides: HashMap<(usize, usize), Side> = votes
+            .into_iter()
+            .map(|((node, row), votes)| {
+                let side = match votes.cmp(&0) {
+                    Ordering::Greater => Side::East,
+                    Ordering::Less => Side::West,
+                    Ordering::Equal => spine_side(&nodes[node]),
+                };
+                ((node, row), side)
+            })
+            .collect();
+        Self::settle_columns(&links, &mut sides);
 
         for (ni, node) in nodes.iter_mut().enumerate() {
-            let cx = node.origin.x + node.width / 2.0;
-            let spine_side = if cx < spine_x { Side::East } else { Side::West };
+            let spine_side = spine_side(node);
             let (left_x, right_x) = (node.origin.x, node.origin.x + node.width);
             let mut tally = 0i32;
             for (ri, row) in node.pins.iter_mut().enumerate() {
-                let side = match votes.get(&(ni, ri)).copied().unwrap_or(0) {
-                    v if v > 0 => Side::East,
-                    v if v < 0 => Side::West,
-                    _ => spine_side,
-                };
+                let side = sides.get(&(ni, ri)).copied().unwrap_or(spine_side);
                 row.side = side;
                 let edge_x = if side == Side::West { left_x } else { right_x };
                 row.attach = Point::new(edge_x, row.y);
@@ -1085,6 +1341,130 @@ impl HarnessLayout {
                 Ordering::Less => Side::West,
                 Ordering::Equal => spine_side,
             };
+        }
+    }
+
+    /// Decide the sides of the pins `links` tie together, in place: one
+    /// whose other conductors gave it no side (it is missing from `sides`)
+    /// follows the pin it is linked to, down a chain of links too, and a
+    /// chain nothing decides takes its first link's fallback.
+    fn settle_columns(links: &[ColumnLink], sides: &mut HashMap<(usize, usize), Side>) {
+        let pin = |anchor: Anchor| match anchor {
+            Anchor::Pin { node, row } => Some((node, row)),
+            Anchor::Splice(_) => None,
+        };
+        let opposite = |side: Side| match side {
+            Side::West => Side::East,
+            _ => Side::West,
+        };
+        loop {
+            let mut open = None;
+            let mut settled = false;
+            for link in links {
+                let partner = |side| {
+                    if link.same_side { side } else { opposite(side) }
+                };
+                let [first, second] = link.ends.map(pin);
+                let side_of = |pin: Option<(usize, usize)>| pin.and_then(|p| sides.get(&p));
+                let decided = match (first, side_of(first), second, side_of(second)) {
+                    (_, Some(&side), Some(second), None) => Some((second, partner(side))),
+                    (Some(first), None, _, Some(&side)) => Some((first, partner(side))),
+                    (Some(first), None, ..) => {
+                        open.get_or_insert((first, link.fallback));
+                        None
+                    }
+                    (None, None, Some(second), None) => {
+                        open.get_or_insert((second, partner(link.fallback)));
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some((pin, side)) = decided {
+                    sides.insert(pin, side);
+                    settled = true;
+                }
+            }
+            if !settled {
+                let Some((pin, side)) = open else { return };
+                sides.insert(pin, side);
+            }
+        }
+    }
+
+    /// Lead every conductor between two nodes of one column round their
+    /// boxes: the loose wires in `stacked` (each with its ends), and the
+    /// leads of a cable's strands that would otherwise start or end behind
+    /// a table. The shortest go first, nearest the column, so a wire that
+    /// spans another runs outside it.
+    fn route_columns(
+        anchors: &Anchors,
+        cable_boxes: &mut [CableBox],
+        loose: &mut [LooseWire],
+        stacked: &[(usize, [Anchor; 2])],
+    ) {
+        let mut requests = Vec::new();
+        for &(wire, [a, b]) in stacked {
+            let side = anchors.side(a).or(anchors.side(b)).unwrap_or(Side::East);
+            requests.push(DetourRequest {
+                owner: DetourOwner::Loose(wire),
+                from: anchors.detour_end(a, side),
+                to: anchors.detour_end(b, side),
+            });
+        }
+        for (c, cable) in cable_boxes.iter().enumerate() {
+            let bounds = cable.bounds();
+            for (s, strand) in cable.strands.iter().enumerate() {
+                let Some([left, right]) = strand.column else {
+                    continue;
+                };
+                let edge = |x, side| DetourEnd {
+                    at: Point::new(x, strand.row_y),
+                    side,
+                    bounds,
+                };
+                let entry = edge(bounds.origin.x, Side::West);
+                let exit = edge(bounds.right(), Side::East);
+                if !anchors.leads_clear(left, &bounds) {
+                    requests.push(DetourRequest {
+                        owner: DetourOwner::LeadIn(c, s),
+                        from: anchors.detour_end(left, Side::West),
+                        to: entry,
+                    });
+                }
+                if !anchors.leads_clear(right, &bounds) {
+                    requests.push(DetourRequest {
+                        owner: DetourOwner::LeadOut(c, s),
+                        from: exit,
+                        to: anchors.detour_end(right, Side::East),
+                    });
+                }
+            }
+        }
+        if requests.is_empty() {
+            return;
+        }
+        let height = |r: &DetourRequest| (r.from.at.y - r.to.at.y).abs();
+        requests.sort_by(|a, b| height(a).total_cmp(&height(b)));
+
+        let boxes = anchors
+            .nodes
+            .iter()
+            .map(ConnectorNode::bounds)
+            .chain(anchors.splices.iter().map(|s| s.bounds))
+            .chain(cable_boxes.iter().map(CableBox::bounds))
+            .collect();
+        let mut router = ColumnRouter::new(boxes);
+        for request in requests {
+            let detour = router.route(request.from, request.to);
+            match request.owner {
+                DetourOwner::Loose(wire) => loose[wire].route = LooseRoute::Column(detour),
+                DetourOwner::LeadIn(c, s) => {
+                    cable_boxes[c].strands[s].left_detour = Some(detour);
+                }
+                DetourOwner::LeadOut(c, s) => {
+                    cable_boxes[c].strands[s].right_detour = Some(detour);
+                }
+            }
         }
     }
 
@@ -1219,9 +1599,13 @@ impl HarnessLayout {
         for w in &self.loose {
             grow(w.from);
             grow(w.to);
-            if let Some(lane) = w.lane {
-                grow(Point::new(lane.left, lane.y));
-                grow(Point::new(lane.right, lane.y));
+            match &w.route {
+                LooseRoute::Direct => {}
+                LooseRoute::Spine(lane) => {
+                    grow(Point::new(lane.left, lane.y));
+                    grow(Point::new(lane.right, lane.y));
+                }
+                LooseRoute::Column(detour) => detour.corners().iter().copied().for_each(&mut grow),
             }
         }
         for cb in &self.cable_boxes {
@@ -1230,6 +1614,9 @@ impl HarnessLayout {
             for s in &cb.strands {
                 grow(s.left_attach);
                 grow(s.right_attach);
+                for detour in [&s.left_detour, &s.right_detour].into_iter().flatten() {
+                    detour.corners().iter().copied().for_each(&mut grow);
+                }
             }
         }
 
@@ -1412,6 +1799,7 @@ fn build_cable_box(
     struct Strand {
         left: Point,
         right: Point,
+        column: Option<[Anchor; 2]>,
         color: WireColor,
         gauge: f64,
         label: Option<String>,
@@ -1422,10 +1810,15 @@ fn build_cable_box(
         .map(|raw| {
             let p1 = anchors.attach(raw.a);
             let p2 = anchors.attach(raw.b);
-            let (left, right) = if p1.x <= p2.x { (p1, p2) } else { (p2, p1) };
+            let (left, right, ends) = if p1.x <= p2.x {
+                (p1, p2, [raw.a, raw.b])
+            } else {
+                (p2, p1, [raw.b, raw.a])
+            };
             Strand {
                 left,
                 right,
+                column: anchors.shared_column(raw.a, raw.b).map(|_| ends),
                 color: raw.color,
                 gauge: raw.gauge,
                 label: raw.label,
@@ -1548,6 +1941,9 @@ fn build_cable_box(
         .map(|(s, row)| CableStrand {
             left_attach: s.left,
             right_attach: s.right,
+            left_detour: None, // set by route_columns, once the rows are placed
+            right_detour: None,
+            column: s.column,
             row_y: 0.0, // set by place_rows below
             color: s.color,
             gauge: s.gauge,
@@ -1633,6 +2029,9 @@ mod tests {
         CableStrand {
             left_attach: Point::ORIGIN,
             right_attach: Point::ORIGIN,
+            left_detour: None,
+            right_detour: None,
+            column: None,
             row_y: 0.0,
             color: "black".into(),
             gauge: 1.0,
@@ -1762,7 +2161,7 @@ component Root {
             color: "white".into(),
             gauge: 0.5,
             label: Some("WAKE".into()),
-            lane,
+            route: lane.map_or(LooseRoute::Direct, LooseRoute::Spine),
         }
     }
 
@@ -1788,7 +2187,7 @@ component Root {
         );
         assert_eq!(lead_out.p3, east);
         assert_eq!(
-            loose(east, west, Some(lane)).annotation_at(),
+            loose(east, west, Some(lane)).annotation_spot().at,
             Point::new(150.0, 46.0)
         );
 
@@ -1843,7 +2242,7 @@ component Root {
         ];
         HarnessLayout::occupy_spine(0.0, &mut [cable], &[0], &mut wires, &crossing);
 
-        let span = |w: &LooseWire| w.lane.map(|l| l.right - l.left).expect("a lane");
+        let span = |w: &LooseWire| w.lane().map(|l| l.right - l.left).expect("a lane");
         assert!(span(&wires[0]) > 100.0, "the long label widens its lane");
         assert_eq!(span(&wires[1]), span(&wires[0]), "and its slot mate's");
         assert_eq!(

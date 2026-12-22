@@ -984,7 +984,8 @@ ordered by each conductor's endpoint-y midpoint (the 1D occupancy step), the
 box's vertical centre is its strands' centroid (`layout::midpoint_y`).
 
 **Loose wires** (`LooseWire`/`render_loose`, a conductor in no cable)
-draw as one bezier pin to pin, annotated at its midpoint — unless that
+draw as one bezier pin to pin, annotated at its midpoint — unless its ends
+share a column (below), or that
 curve, or its annotation, would **meet a cable box**
 (`LooseWire::meets`: the curve sampled against the box grown by half the
 wire's stroke, the annotation's text box against the box), where it would
@@ -1024,7 +1025,34 @@ canvas `check` sizes (`viewbox`) grows with them. A loose wire is drawn as one
 path per layer (`Cubic::chain_d`, class `cable-wire`, in a
 `<g class="cable">`).
 
-Every wire segment is one horizontally-flexed cubic bezier (`bezier.rs::flex`,
+**Conductors within one column** (`harness/column.rs`). When the two ends'
+nodes overlap in x (`Anchors::shared_column`: tables one above the other;
+a splice counts by its dot), a flexed curve would run behind their own
+tables, so the conductor takes a `Detour` instead: straight stretches with
+rounded corners, out of each pin horizontally and down a **lane beside the
+column**. `ColumnRouter` places each lane `COLUMN_LEAD` outside every box
+of that column (tables, splices and cable boxes between the ends included)
+and `COLUMN_PITCH` from any other lane at the same height; the conductors
+that span least go first, nearest the column. Facing follows from it
+(`face_pins`, `settle_columns`): such a loose wire has no left or right of
+its own, so its pins leave by the side another conductor turned either of
+them to, down a chain of links too, and otherwise by the column's outer
+side, away from the spine and the leads there. Two pins turned opposite
+ways are joined by a lane each side and a crossing in the gap below the
+upper table (`Run::Crossing`). The wire is a `LooseRoute::Column` (the
+other two are `Direct` and `Spine`), and never takes a lane on the spine;
+its annotation is written along the lane, turned upward
+(`AnnotationSpot.upward`, a `transform` on the text), centred between the
+two tables' pin rows and cut to the run as on the spine. A cable's
+conductor within a column still runs through its box: its pins face the
+spine, or, when the spine runs through the column itself, the upper pin
+faces West and the lower East, and a lead that would run behind its table
+or cross the box is a detour of its own (`CableStrand::left_detour`,
+`right_detour`). Detours count in the viewBox. A detour clears its own
+column only: connectors, cable boxes and leads beside that column are not
+avoided, and a drain's lead is always one flexed curve.
+
+Every other wire segment is one horizontally-flexed cubic bezier (`bezier.rs::flex`,
 `FLEX = 0.4`): a cabled conductor is lead-in → straight box run → lead-out,
 and so is a loose wire in a lane (its run a flat cubic); any other loose
 wire is one curve. Control points share each endpoint's y and stay
@@ -1045,7 +1073,8 @@ Three deliberate departures from the schematic's no-inference rule: pin
 **pin-table scope** is derived from the view's conductors (above — an
 explicit `ports { }` listing was considered and rejected for harnesses),
 and wire routing is the bezier flex above — no object avoidance beyond a
-loose wire's lane, unlike the schematic's orthogonal router.
+loose wire's lane and the way round a shared column, unlike the
+schematic's orthogonal router.
 **Shields** draw with their cable (`layout.rs`, `DrawnShield`): a cable
 box is drawn only for its conductors, as before, and then carries the
 screens of its cable — the overall one, and a pair's own when that pair is
@@ -1815,6 +1844,8 @@ src/
 │   │   ├── layout.rs    # conductors (HarnessConductor), pin-table nodes, splices,
 │   │   │                #   spine + facing, cable boxes (centroid placement
 │   │   │                #   + de-overlap), loose wires and their spine lanes
+│   │   ├── column.rs    # ColumnRouter: the way round a column for a conductor
+│   │   │                #   whose ends are both in it (Detour)
 │   │   ├── bezier.rs    # horizontally-flexed cubic bezier math (FLEX)
 │   │   └── draw.rs      # SVG emission: pin tables, cable boxes, bezier wires
 │   └── pinout/      # connector-face + pin-table renderer (kind: pinout)

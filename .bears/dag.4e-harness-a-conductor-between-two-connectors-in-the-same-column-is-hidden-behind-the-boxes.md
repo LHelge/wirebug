@@ -1,13 +1,14 @@
 ---
 id: dag.4e
 title: "Harness: a conductor between two connectors in the same column is hidden behind the boxes"
-status: open
+status: done
 priority: P2
 created: "2026-11-21T19:33:27.400381538Z"
-updated: "2026-12-22T15:51:52.595460302Z"
+updated: "2026-12-22T16:04:53.613324348Z"
 tags:
   - render
   - harness
+attempts: 1
 ---
 
 ## Summary
