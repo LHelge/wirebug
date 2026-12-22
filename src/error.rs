@@ -62,8 +62,8 @@ pub enum Error {
     #[error("{path} is not a directory; cannot create a project in it")]
     InitNotADirectory { path: PathBuf },
 
-    /// `skill --install` could not create the skill's directory or write
-    /// the skill file.
+    /// `skill --install` or `skill --out` could not create a directory of
+    /// the skill or write one of its files.
     #[error("failed to install the skill at {path}: {source}")]
     SkillInstall {
         path: PathBuf,

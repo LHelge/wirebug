@@ -2927,7 +2927,7 @@ fn skill_prints_the_embedded_skill_and_nothing_else() {
     assert!(output.stderr.is_empty(), "{:?}", output.stderr);
     assert_eq!(
         String::from_utf8(output.stdout).expect("utf-8"),
-        wirebug::skill::Skill::current().as_str()
+        wirebug::skill::Skill::current().to_string()
     );
     assert_eq!(
         std::fs::read_dir(tmp.path()).expect("read dir").count(),
@@ -2962,10 +2962,21 @@ fn printed_skill_names_the_wirebug_version_in_its_frontmatter() {
     );
 }
 
+/// Assert that `dir` holds the skill this build emits, file by file.
+fn assert_skill_in(dir: &std::path::Path) {
+    for (name, text) in wirebug::skill::Skill::current().files() {
+        assert_eq!(
+            std::fs::read_to_string(dir.join(name)).expect("installed"),
+            text,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn skill_install_claude_creates_the_tree_under_the_current_directory_and_overwrites() {
     let tmp = tempdir().expect("tempdir");
-    let installed = tmp.path().join(".claude/skills/wirebug-dsl/SKILL.md");
+    let installed = tmp.path().join(".claude/skills/wirebug-dsl");
     let install = || {
         Command::cargo_bin("wirebug")
             .expect("binary present")
@@ -2973,24 +2984,33 @@ fn skill_install_claude_creates_the_tree_under_the_current_directory_and_overwri
             .args(["skill", "--install", "claude"])
             .assert()
             .success()
-            .stderr(predicate::str::contains(
-                "wrote .claude/skills/wirebug-dsl/SKILL.md",
-            ));
+            .stderr(
+                predicate::str::contains("wrote .claude/skills/wirebug-dsl/SKILL.md").and(
+                    predicate::str::contains(
+                        "wrote .claude/skills/wirebug-dsl/references/wiring.md",
+                    ),
+                ),
+            );
     };
 
     install();
-    let skill = wirebug::skill::Skill::current();
-    assert_eq!(
-        std::fs::read_to_string(&installed).expect("installed"),
-        skill.as_str()
-    );
-
-    std::fs::write(&installed, "stale").expect("write");
+    assert_skill_in(&installed);
+    std::fs::write(installed.join("SKILL.md"), "stale").expect("write");
     install();
-    assert_eq!(
-        std::fs::read_to_string(&installed).expect("reinstalled"),
-        skill.as_str()
-    );
+    assert_skill_in(&installed);
+}
+
+#[test]
+fn skill_out_writes_the_files_into_that_directory() {
+    let tmp = tempdir().expect("tempdir");
+    Command::cargo_bin("wirebug")
+        .expect("binary present")
+        .current_dir(tmp.path())
+        .args(["skill", "--out", "agent/wirebug"])
+        .assert()
+        .success()
+        .stdout("");
+    assert_skill_in(&tmp.path().join("agent/wirebug"));
 }
 
 #[test]
