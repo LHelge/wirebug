@@ -265,7 +265,10 @@ directory shell-quoted when it is not plain).
   component's splices complete where a bare endpoint goes (not in a
   `shield`'s list) and as a harness include, `splice` is a member keyword,
   and a splice body (`Block::Splice`, opened only where `splice` starts
-  the statement) offers its keys. An open
+  the statement) offers its keys. `exclude` is among a view's statement
+  keywords, whatever its kind; `exclude ‸` in a harness view offers the
+  subject's cables, instances and inline connectors, and
+  `exclude <name>.‸` the ports of that instance or inline. An open
   `.wb` file its project never loads (not reachable from `main.wb` via
   `use` or `fragment`) gets one info-severity `unlinked_file` notice
   instead of silence — rust-analyzer's unlinked-file move; its contents
@@ -277,14 +280,17 @@ directory shell-quoted when it is not plain).
   instance type refs, connector type refs, wire endpoints (a bare name to
   its splice, through `Resolved::splice`, else its own port), a view's
   `for` subject, view includes/ports/enclosures (a harness include of a
-  splice to the splice), and `extend` → its root
+  splice to the splice), a view's `exclude`s (a bare name to its cable,
+  `Target::Cable`; `<instance>.<port>` to the instance or inline, or to
+  its port, by the `find_child_port` that wire endpoints use), and `extend` → its root
   `component`, all
   merge-group aware. The walk (`definition::find`) returns a `Target` —
   the declaration a reference names — whose name span is the jump; hover
   (`lsp/hover.rs`) describes the same `Target` as Markdown, so it answers
   on exactly the references go-to-definition does: kind and name, label,
   type (an instance's component, a typed connector's or an inline half's
-  `connector_type`), pins and connector (a port), and the declaring file
+  `connector_type`), pins and connector (a port), for a cable its name and
+  label, and the declaring file
   (relative to `main.wb`'s directory) and line. A `use`/`fragment` path
   has no hover. Formatting (`lsp/formatting.rs`, advertised as
   `documentFormattingProvider`) runs `format::Formatted` over the open
@@ -1007,7 +1013,7 @@ bezier. Each lane's straight run is centred on the spine and spans the
 widest box or its own annotation, whichever is wider
 (`LooseWire::take_lane`), so its leads end beyond every box's edge and,
 staying within their endpoints' x-span, never enter a box; the
-annotation sits over the run's middle (`LooseWire::annotation_at`). The
+annotation sits over the run's middle (`LooseWire::annotation_spot`). The
 run is kept inside the gap between the wire's ends, short of
 `LANE_MIN_LEAD` each side, where the widest box allows: an annotation
 wider than that is cut short with an ellipsis (`Font::fit` into

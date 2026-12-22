@@ -11,7 +11,7 @@ directory is the reference for the language, one topic per page.
 | [Components](components.md) | `component`, nested definitions, ports and pins, instances, part data |
 | [Connectors](connectors.md) | `connector` blocks, `connector_type` with grid and face layouts, `inline` connectors |
 | [Wires and cables](wires-and-cables.md) | `wire`, colors and gauges, wire properties, lengths, `cable`, `twisted`, `shield`, `splice` |
-| [Views](views.md) | `view`, its subject, `grid`, schematic includes and `ports`, `enclosure`, `text`, harness and pinout includes |
+| [Views](views.md) | `view`, its subject, `grid`, schematic includes and `ports`, `enclosure`, `text`, harness and pinout includes, `exclude` |
 
 ## A first file
 
@@ -75,5 +75,6 @@ Where a statement may appear, and the page that describes it.
 | `layout grid { … }`, `layout face { … }` | connector type | [Connectors](connectors.md#pinout-layouts) |
 | `grid: <n>;` | view | [Views](views.md#grid) |
 | `include … at (x, y) …` | view | [Views](views.md#schematic-views) |
+| `exclude <cable>;`, `exclude <instance>.<port>;` | view (harness) | [Views](views.md#leaving-conductors-out) |
 | `enclosure { … }` | view | [Views](views.md#enclosure) |
 | `text "<label>" at (x, y);` | view | [Views](views.md#text-boxes) |
